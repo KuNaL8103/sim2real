@@ -193,6 +193,48 @@ def compute_frame_metrics(
     }
 
 
+def compute_seed_diagnostics(
+    predictions_by_seed: Any,
+    recorded_actions: Any,
+    state: Any,
+    frame: int,
+    rule: dict[str, Any],
+) -> dict[str, Any]:
+    """Bias/spread decomposition across deterministic sample seeds.
+
+    ``predictions_by_seed`` is ``(K, chunk, 8)`` for the same frame and state.
+    ``bias`` is the first-step arm error of the K-seed mean chunk (the "mean over
+    the sample seeds" reading of the pre-registered rule); ``spread`` is the mean
+    per-dimension standard deviation across seeds; ``mean_chunk_l1`` is the same
+    quantity as bias, kept explicit so the two readings cannot be confused.
+    """
+    stacked = np.asarray(predictions_by_seed, dtype=np.float64)
+    _require(stacked.ndim == 3 and stacked.shape[2] == 8, "seed predictions: expected (K, L, 8)")
+    _require(stacked.shape[0] >= 1, "seed predictions: need at least one seed")
+    _require(np.all(np.isfinite(stacked)), "seed predictions: contains NaN or infinity")
+    arm_dims = int(rule["arm_dims"])
+    actions = _as_actions(recorded_actions, "recorded_actions")
+    _require(0 <= frame < len(actions), f"frame {frame} outside actions length {len(actions)}")
+    seed_first = stacked[:, 0, :]
+    mean_first = seed_first.mean(axis=0)
+    recorded_first = actions[frame]
+    bias_vector = np.abs(mean_first - recorded_first)
+    spread_vector = seed_first.std(axis=0)
+    mean_chunk = stacked.mean(axis=0)
+    aggregate = compute_frame_metrics(mean_chunk, actions, state, frame, rule)
+    return {
+        "first_step_arm_bias": float(bias_vector[:arm_dims].mean()),
+        "first_step_arm_spread": float(spread_vector[:arm_dims].mean()),
+        "first_step_bias_per_dim": bias_vector.tolist(),
+        "first_step_spread_per_dim": spread_vector.tolist(),
+        "first_step_arm_l1_mean_chunk": float(aggregate["first_step_l1_arm"]),
+        "first_step_l1_all_mean_chunk": float(aggregate["first_step_l1_all"]),
+        "first10_l1_mean_chunk": float(aggregate["first10_l1"]),
+        "gripper_first_step_l1_mean_chunk": float(aggregate["gripper_first_step_l1"]),
+        "gripper_clip_delta_mean_chunk": float(aggregate["gripper_clip_delta"]),
+    }
+
+
 def evaluate_criteria(rows: list[dict[str, Any]], rule: dict[str, Any]) -> dict[str, Any]:
     _require(bool(rows), "no frame metrics to evaluate")
     arm = float(np.mean([row["first_step_l1_arm"] for row in rows]))
@@ -276,11 +318,15 @@ def run(
     sample_seeds: list[int] | None,
     loss_log: Path | None,
     device: str | None,
+    num_steps: int | None = None,
 ) -> dict[str, Any]:
     rule = load_rule(rule_path)
     if sample_seeds is not None:
         _require(bool(sample_seeds), "sample seeds are empty")
         rule["sample_seeds"] = [int(seed) for seed in sample_seeds]
+    if num_steps is not None:
+        _require(int(num_steps) >= 1, "num_steps must be >= 1")
+        num_steps = int(num_steps)
 
     from lerobot.datasets.lerobot_dataset import LeRobotDataset
 
@@ -295,9 +341,14 @@ def run(
     metadata["dataset_root"] = str(dataset_root)
     metadata["_sample_seeds"] = rule["sample_seeds"]
     model = RealModel(checkpoint, metadata, device)
+    if num_steps is not None:
+        set_num_steps = getattr(model, "set_num_steps", None)
+        _require(set_num_steps is not None, "this model wrapper cannot override num_steps")
+        set_num_steps(num_steps)
 
     episodes: dict[str, Any] = {}
     all_rows: list[dict[str, Any]] = []
+    mean_chunk_all: list[dict[str, Any]] = []
     for index in episode_indices:
         dataset = LeRobotDataset(repo_id=dataset_root.name, root=dataset_root, episodes=[index])
         _require(len(dataset) > 0, f"episode {index}: dataset is empty")
@@ -310,11 +361,13 @@ def run(
         ).astype(np.float64)
         chunks = _predict_episode(model, metadata, dataset, frame_indices)
         rows = []
+        mean_chunk_rows = []
         for frame, chunk in zip(frame_indices, chunks, strict=True):
             seed_rows = [
                 compute_frame_metrics(chunk[seed_index], recorded, states[frame], frame, rule)
                 for seed_index in range(chunk.shape[0])
             ]
+            diagnostics = compute_seed_diagnostics(chunk, recorded, states[frame], frame, rule)
             mean = {
                 "frame": frame,
                 "steps_compared": seed_rows[0]["steps_compared"],
@@ -341,13 +394,43 @@ def run(
                     [row["first_step_abs_error_per_dim"] for row in seed_rows], axis=0
                 ).tolist(),
                 "per_seed": seed_rows,
+                **diagnostics,
             }
             rows.append(mean)
             all_rows.append(mean)
+            mean_chunk_rows.append(
+                {
+                    "first_step_l1_arm": diagnostics["first_step_arm_l1_mean_chunk"],
+                    "first10_l1": diagnostics["first10_l1_mean_chunk"],
+                    "hold_last_first10_l1": mean["hold_last_first10_l1"],
+                    "gripper_first_step_l1": diagnostics["gripper_first_step_l1_mean_chunk"],
+                    "gripper_clip_delta": diagnostics["gripper_clip_delta_mean_chunk"],
+                }
+            )
         episodes[str(index)] = {"length": len(dataset), "frames": rows}
+        mean_chunk_all.extend(mean_chunk_rows)
         dataset = None
 
     criteria = evaluate_criteria(all_rows, rule)
+    mean_chunk_criteria = evaluate_criteria(mean_chunk_all, rule)
+    arm_rows = [row["first_step_l1_arm"] for row in all_rows]
+    diagnostics_summary = {
+        "num_steps": num_steps,
+        "sample_seeds": list(rule["sample_seeds"]),
+        "aggregate_used_by_criteria": "per_seed_mean_of_metrics",
+        "per_seed_mean_of_metrics": float(np.mean(arm_rows)),
+        "mean_chunk_l1": float(np.mean([row["first_step_arm_l1_mean_chunk"] for row in all_rows])),
+        "bias": float(np.mean([row["first_step_arm_bias"] for row in all_rows])),
+        "spread": float(np.mean([row["first_step_arm_spread"] for row in all_rows])),
+        "per_dimension_bias": np.mean(
+            [row["first_step_bias_per_dim"] for row in all_rows], axis=0
+        ).tolist(),
+        "per_dimension_spread": np.mean(
+            [row["first_step_spread_per_dim"] for row in all_rows], axis=0
+        ).tolist(),
+        "criteria_if_mean_chunk": mean_chunk_criteria["criteria"],
+        "criteria_if_mean_chunk_overall_passed": mean_chunk_criteria["overall_passed"],
+    }
     advisory = {"provided": loss_log is not None}
     if loss_log is not None and loss_log.is_file():
         losses = [
@@ -371,6 +454,7 @@ def run(
         "episodes": episodes,
         "criteria": criteria,
         "advisory_loss": advisory,
+        "sampling_diagnostic": diagnostics_summary,
     }
 
 
@@ -384,6 +468,15 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--rule", default="configs/evaluation/overfit_rule.yaml")
     parser.add_argument("--loss-log", default=None)
     parser.add_argument("--device", default=None)
+    parser.add_argument(
+        "--num-steps",
+        type=int,
+        default=None,
+        help=(
+            "override the flow-matching Euler denoising step count; the default "
+            "keeps the checkpoint's value (10, the SmolVLAConfig default)"
+        ),
+    )
     parser.add_argument("--output", default=None)
     args = parser.parse_args(argv)
     try:
@@ -403,6 +496,7 @@ def main(argv: list[str] | None = None) -> int:
             sample_seeds=seeds,
             loss_log=Path(args.loss_log) if args.loss_log else None,
             device=args.device,
+            num_steps=args.num_steps,
         )
     except (TeacherForcedError, OSError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
@@ -414,6 +508,13 @@ def main(argv: list[str] | None = None) -> int:
     for name, entry in result["criteria"]["criteria"].items():
         status = "PASS" if entry["passed"] else "FAIL"
         print(f"{status} {name}: {entry['value']:.6g} (threshold {entry['threshold']:.6g})")
+    sampling = result["sampling_diagnostic"]
+    print(
+        f"diagnostic num_steps={sampling['num_steps']} "
+        f"per-seed mean L1={sampling['per_seed_mean_of_metrics']:.6g} "
+        f"bias={sampling['bias']:.6g} spread={sampling['spread']:.6g} "
+        f"mean-chunk L1={sampling['mean_chunk_l1']:.6g}"
+    )
     print("OVERALL", "PASS" if result["criteria"]["overall_passed"] else "FAIL")
     return 0 if result["criteria"]["overall_passed"] else 1
 

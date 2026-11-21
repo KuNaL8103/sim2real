@@ -81,6 +81,7 @@ def _make_policy(args: argparse.Namespace, backend_args: tuple[str, str]):
             repo_root=ROOT,
             timeout_s=float(getattr(args, "policy_timeout", 30.0)),
             startup_timeout_s=float(getattr(args, "policy_startup_timeout", 180.0)),
+            num_steps=getattr(args, "policy_num_steps", None),
         )
     raise SystemExit(f"unknown policy {args.policy!r}")
 
@@ -150,6 +151,15 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--noise-sigma", type=float, default=0.01)
     parser.add_argument("--dropout", type=float, default=0.05)
+    parser.add_argument(
+        "--policy-num-steps",
+        type=int,
+        default=None,
+        help=(
+            "override the SmolVLA flow-matching denoising step count for a checkpoint "
+            "policy (diagnostic only; default keeps the checkpoint's value, 10)"
+        ),
+    )
     parser.add_argument("--correlation-gain", type=float, default=1.0)
     parser.add_argument(
         "--paired-expert",

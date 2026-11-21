@@ -182,6 +182,25 @@ def test_missing_checkpoint_metadata_is_refused(tmp_path):
         CheckpointPolicy(tmp_path / "missing", server_python=sys.executable)
 
 
+def test_num_steps_override_is_validated_and_recorded(tmp_path):
+    for invalid in (0, -3, True):
+        with pytest.raises(PolicyError, match="num_steps"):
+            CheckpointPolicy(tmp_path / "missing", num_steps=invalid)
+    checkpoint = _checkpoint(tmp_path)
+    policy = CheckpointPolicy(
+        checkpoint, server_python=sys.executable, repo_root=ROOT, fake_model=True, num_steps=25
+    )
+    try:
+        policy.reset("pick up the red cube", 20000)
+        assert policy.info["num_steps"] == 25
+        # The fake model echoes the request in its ready frame, so the whole
+        # command-flag -> server -> client path is exercised without torch.
+        assert policy.info["server_num_steps"] == 25
+        assert policy.act(_observation()).actions.shape == (4, 8)
+    finally:
+        policy.close()
+
+
 def test_timeout_and_server_death_are_reported(tmp_path):
     checkpoint = _checkpoint(tmp_path)
     sleeper = tmp_path / "sleeper.py"

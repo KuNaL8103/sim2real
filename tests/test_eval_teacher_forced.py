@@ -67,6 +67,37 @@ def test_known_error_gives_exact_l1_and_hold_last_baseline():
     )
 
 
+def test_bias_and_spread_decomposition_matches_the_definition():
+    module = _load_script()
+    rule = _rule(module)
+    recorded = np.zeros((12, 8), dtype=np.float64)
+    recorded[:] = 0.10
+    state = np.zeros(8, dtype=np.float64)
+    seeds = np.stack(
+        [
+            np.full((50, 8), 0.12),
+            np.full((50, 8), 0.10),
+            np.full((50, 8), 0.08),
+        ]
+    )
+    diagnostics = module.compute_seed_diagnostics(seeds, recorded, state, 0, rule)
+    # Symmetric seeds: the mean prediction has zero error, and the spread is the
+    # population standard deviation of the three first-step values.
+    assert diagnostics["first_step_arm_bias"] == pytest.approx(0.0)
+    expected_spread = float(np.std([0.12, 0.10, 0.08]))
+    assert diagnostics["first_step_arm_spread"] == pytest.approx(expected_spread)
+    assert diagnostics["first_step_arm_l1_mean_chunk"] == pytest.approx(0.0)
+    assert diagnostics["first_step_bias_per_dim"] == pytest.approx([0.0] * 8)
+    assert diagnostics["first_step_spread_per_dim"] == pytest.approx([expected_spread] * 8)
+    # The single-seed reading is the *mean of per-seed errors*: 0.02, 0.0, 0.02
+    # on the arm dimensions.
+    per_seed = [module.compute_frame_metrics(chunk, recorded, state, 0, rule) for chunk in seeds]
+    assert np.mean([row["first_step_l1_arm"] for row in per_seed]) == pytest.approx(0.04 / 3)
+    assert diagnostics["first_step_arm_l1_mean_chunk"] < float(
+        np.mean([row["first_step_l1_arm"] for row in per_seed])
+    )
+
+
 def test_first_criterion_flips_at_threshold():
     module = _load_script()
     rule = _rule(module)

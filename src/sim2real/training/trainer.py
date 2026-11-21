@@ -22,6 +22,7 @@ import numpy as np
 
 from . import checkpoint as checkpoint_module
 from .adapters import PolicyAdapter
+from .schedule import learning_rate_at_step
 
 
 class TrainerError(RuntimeError):
@@ -125,6 +126,22 @@ class Trainer:
     def request_stop(self) -> None:
         self._stop_requested = True
 
+    def lr_for_step(self, step: int) -> float:
+        """Learning rate used by the 1-based optimizer ``step``.
+
+        A pure function of the step counter, so an exact resume recomputes the
+        same value instead of restoring optimizer state.
+        """
+        params = self.config.training
+        return learning_rate_at_step(
+            max(1, int(step)),
+            peak_lr=params.lr,
+            max_steps=params.max_steps,
+            scheduler=params.lr_scheduler,
+            warmup_steps=params.warmup_steps,
+            min_lr_ratio=params.min_lr_ratio,
+        )
+
     def _shuffle_order(self) -> None:
         self._order = [int(index) for index in self._rng.permutation(len(self.batches))]
 
@@ -175,6 +192,8 @@ class Trainer:
             "offset": self.offset,
             "order": self._order,
             "rng_state": self._rng.bit_generator.state,
+            "lr": self.lr_for_step(self.step),
+            "lr_scheduler": self.config.training.lr_scheduler,
         }
         (path / TRAINER_STATE_NAME).write_text(
             json.dumps(state, sort_keys=True) + "\n", encoding="utf-8"
@@ -196,14 +215,14 @@ class Trainer:
         self._write_trainer_state(path)
         return path
 
-    def _log(self, step: int, loss: float, seconds: float | None = None) -> None:
-        row = {"step": step, "loss": loss}
+    def _log(self, step: int, loss: float, lr: float, seconds: float | None = None) -> None:
+        row = {"step": step, "loss": loss, "lr": lr}
         if seconds is not None:
             row["step_seconds"] = seconds
         with self.loss_log_path.open("a", encoding="utf-8") as handle:
             handle.write(json.dumps(row) + "\n")
         if self.tracker is not None:
-            self.tracker.log_metrics(step, {"loss": loss})
+            self.tracker.log_metrics(step, {"loss": loss, "lr": lr})
 
     def _restore(self, resume_from: str | Path) -> None:
         checkpoint_dir = Path(resume_from)
@@ -253,14 +272,15 @@ class Trainer:
                     stopped = True
                     break
                 started = time.perf_counter()
+                lr = self.lr_for_step(self.step + 1)
                 loss = self._accumulate()
-                self.adapter.optimizer_step(self.config.training.lr)
+                self.adapter.optimizer_step(lr)
                 self.adapter.zero_grad()
                 seconds = time.perf_counter() - started
                 self.step += 1
                 self.losses.append(loss)
                 self.step_times.append(seconds)
-                self._log(self.step, loss, seconds)
+                self._log(self.step, loss, lr, seconds)
                 save_every = self.config.training.save_every
                 if save_every > 0 and self.step % save_every == 0:
                     checkpoint_dir = self._save(self.step)

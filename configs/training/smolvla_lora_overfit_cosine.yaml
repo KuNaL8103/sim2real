@@ -1,0 +1,83 @@
+# SmolVLA + PEFT LoRA overfit probe on two train-v1 episodes, with a cosine
+# schedule and wider action-expert LoRA coverage.
+#
+# Purpose: test whether optimisation budget/schedule and adapter capacity are
+# what kept the constant-lr, q/v-only 1,000-step probe above the pre-registered
+# first-step arm bar (0.0333 rad measured against 0.010 rad). The pre-registered
+# rule itself (configs/evaluation/overfit_rule.yaml, docs/TRAINING.md section 17)
+# is unchanged and is not derived from this config.
+#
+# Changes against configs/training/smolvla_lora_overfit_remote.yaml, all of them
+# applied together because this is a capacity/schedule probe, not a one-change
+# ablation:
+#   1. lr 1e-4 -> 3e-4 with a cosine decay: 50 linear warm-up steps, then decay
+#      to 5% of peak (min_lr_ratio 0.05) over the remaining 950 steps.
+#   2. LoRA r 32/alpha 64 -> r 64/alpha 128.
+#   3. Action-expert targets q/v -> q/k/v/o/gate/up/down. The five state/action
+#      projections are unchanged. Verified with scripts/list_lora_targets.py
+#      against the loaded model before any run; a pattern that matches nothing
+#      is a hard error.
+#   4. save_every 100 -> 200.
+#
+# Everything else (two episodes, batch 4, fp32, seed 0, chunk 50,
+# n_action_steps 50, deterministic, no network tracking) is identical.
+#
+# Verified against LeRobot 0.6.1 and lerobot/smolvla_base revision
+# 5e8d12a6e2975b0e5e5fce7c8caf47c371d257b6. Two cameras: overhead -> camera1,
+# wrist -> camera2; camera3 is intentionally absent (empty_cameras stays 0).
+schema_version: 1
+model:
+  family: smolvla
+  checkpoint: lerobot/smolvla_base
+  revision: 5e8d12a6e2975b0e5e5fce7c8caf47c371d257b6
+  expected_cameras:
+    - observation.images.camera1
+    - observation.images.camera2
+  validated: true
+  max_state_dim: 32
+  max_action_dim: 32
+  empty_cameras: 0
+lora:
+  enabled: true
+  r: 64
+  alpha: 128
+  dropout: 0.05
+  target_modules:
+    - '(model\.vlm_with_expert\.lm_expert\..*\.(q|k|v|o|gate|up|down)_proj|model\.(state_proj|action_in_proj|action_out_proj|action_time_mlp_in|action_time_mlp_out))'
+  bias: none
+  method_type: LORA
+  init_type: null
+data:
+  dataset_root: data/lerobot/train_v1
+  # Explicit training subset: dataset indices 0 and 1 (seeds 10000 and 10004).
+  episode_indices: [0, 1]
+  val_fraction: 0.2
+  split_seed: 123
+  exclude_perturbed: false
+  mixture_path: null
+  rename_map:
+    observation.images.overhead: observation.images.camera1
+    observation.images.wrist: observation.images.camera2
+  action_representation: joint_position
+  decimation: 2
+  fps: 10.0
+training:
+  smoke_test: false
+  max_steps: 1000
+  batch_size: 4
+  seed: 0
+  lr: 0.0003
+  lr_scheduler: cosine
+  warmup_steps: 50
+  min_lr_ratio: 0.05
+  grad_accum: 1
+  precision: fp32
+  gradient_checkpointing: false
+  save_every: 200
+  num_workers: 0
+  deterministic: true
+  chunk_size: 50
+  n_action_steps: 50
+tracking:
+  backend: none
+  offline: true

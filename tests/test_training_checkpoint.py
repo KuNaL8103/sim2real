@@ -61,11 +61,15 @@ def test_every_required_provenance_field_is_present(tmp_path):
 
 def test_config_hash_is_deterministic_and_sensitive():
     config = load_training_config("configs/training/smolvla_lora.yaml")
-    assert config.config_hash == config_hash(config.to_dict())
-    assert config.config_hash == config_hash(config.to_dict())
+    # The canonical hash is the file content: two loads of the same file agree,
+    # and a change to the file changes it.
+    assert config.config_hash == load_training_config(config.source).config_hash
     changed = config.to_dict()
     changed["lora"]["r"] = 8
     assert config_hash(changed) != config.config_hash
+    # Every checkpoint records exactly the canonical hash, so a resume checks the
+    # same value it wrote.
+    assert config_hash(config.raw) == config.config_hash
 
 
 def test_load_refuses_mismatched_stats_hash(tmp_path):

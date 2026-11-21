@@ -935,3 +935,167 @@ checkpoint writes. T4 clocks vary; this is not a guarantee.
 training seeds, and the run carried protocol overrides. No inference work was
 done and the pre-registered rule was not edited.
 
+
+## 21. Overfit probe: schedule, LoRA coverage, and sampling diagnostics (2026-11-21)
+
+Section 17's rule and every bar in `configs/evaluation/overfit_rule.yaml` are
+**unchanged**. This section records (a) new opt-in training capabilities,
+(b) a zero-retraining sampling diagnostic on the existing remote overfit
+checkpoint, and (c) why no local training ran.
+
+### Hardware gate (failed)
+
+`nvidia-smi -q -d POWER,PERFORMANCE` and a 10 s 2048x2048 fp32 matmul in
+`.venv-ml`:
+
+| Quantity | Value |
+| --- | --- |
+| Performance state | **P8** |
+| SM clock | **210 MHz** (12/12 samples), memory 405 MHz, max 3105 MHz |
+| Current / default / max power limit | **10.00 W** / 60.00 W / 75.00 W |
+| Power draw under load | 4.35-8.65 W |
+| Temperature under load | 53-55 C, GPU utilisation 100% |
+| Throttle reasons | **SW Power Cap** and **SW Thermal Slowdown** both active |
+| Synthetic throughput | **0.631 TFLOP/s** (400 matmuls, 56 MiB VRAM) |
+
+The 10 W cap cannot be changed from this shell: `sudo` requires a password and
+WSL exposes no `/proc/driver/nvidia` power interface. This is a Windows-side
+setting (NVIDIA Control Panel power management, an OEM performance profile, or
+a persisted `nvidia-smi -pl`). **No local training run was started**; every
+timing below is labelled throttled and is not a performance figure.
+
+### Learning-rate schedule (new, opt-in)
+
+`training.lr_scheduler: constant | cosine`, with `training.warmup_steps`
+(default 0) and `training.min_lr_ratio` (default 0.05). `constant` is the
+default and reproduces the historical single-rate loop; existing config hashes
+are unchanged because the hash is the parsed file content (a regression test
+pins the 1,000-step overfit config at `4bf236f2…84a4a`). The trainer computes the
+rate from the 1-based step counter (`src/sim2real/training/schedule.py`), so an
+exact resume needs no optimizer state, and records `lr` in `losses.jsonl` and
+`trainer_state.json`.
+
+Two silent defects were fixed on the way:
+
+- `SmolVLAAdapter.optimizer_step` ignored its `lr` argument (it only stepped the
+  optimizer created at the config rate). Any schedule would have been a no-op.
+  It now writes the step's rate into every parameter group before stepping.
+- Checkpoint metadata hashed `config.to_dict()`, a *projection* of the config,
+  while `TrainingConfig.config_hash` is the parsed-file hash. The two agreed for
+  every earlier config; adding the optional schedule fields would have split
+  them. Metadata now records the canonical file-content hash, which is the same
+  value every existing checkpoint already has.
+
+### Expanded action-expert LoRA coverage
+
+`configs/training/smolvla_lora_overfit_cosine.yaml` targets
+`(q|k|v|o|gate|up|down)_proj` in the action expert plus the five state/action
+projections, with `r=64`, `alpha=128`. Resolved against the loaded model with
+`scripts/list_lora_targets.py`:
+
+| Quantity | Before (`q|v`, r=32) | Probe (`q|k|v|o|gate|up|down`, r=64) |
+| --- | --- | --- |
+| Resolved modules | 37 (32 + 5) | **117 (112 + 5)** |
+| Trainable parameters | 1,485,312 | **14,054,400** |
+| Total parameters | 451,531,488 | 464,100,576 |
+| Trainable fraction | 0.329% | **3.028%** |
+
+A 3-step real-model smoke of that config (batch 4, chunk 50, fp32, 210 MHz)
+produced finite losses **4.5114 / 4.5651 / 6.2172**, step times **4.98 / 3.59 /
+3.44 s**, peak VRAM **1,966 MiB**, peak RSS **3,795 MiB**, and the scheduled
+rates **6.0e-06 / 1.2e-05 / 1.8e-05** in `losses.jsonl`. Losses over three steps
+are not a learning claim.
+
+Wall-time estimates for the 1,000-step probe: **~57 min** on this throttled GPU
+(measured 3.44 s/step, so not run), **~8-10 min** on a healthy local GPU
+(0.374 s/step was measured at batch 4 for the smaller adapter; the r=64 adapter
+is an estimate), and **~25-30 min** on the T4 that produced the earlier run
+(1.21 s/step measured there for the r=32 adapter).
+
+### Zero-retraining sampling diagnostic
+
+Checkpoint `outputs/remote/overfit_remote/checkpoint-00001000`, no weight
+updates, `--num-steps` on `scripts/policy_server.py` /
+`scripts/eval_teacher_forced.py`. The pre-registered frame set (dataset indices
+0 and 1, frames 0-5/10/20/30/40, seeds 101-105) reproduces the recorded result
+exactly:
+
+| Criterion | Local run today | Recorded remote JSON | Bar |
+| --- | --- | --- | --- |
+| first-step arm L1 | **0.0333251 rad** | 0.03332515 | <= 0.010 |
+| first-10 beats hold-last | **1.000** | 1.0 | >= 0.90 |
+| gripper first-step L1 | **0.0068790 m** | 0.00687895 | <= 0.005 |
+| gripper clip delta | **0.0017005 m** | 0.00170052 | < 0.002 |
+
+Bias/spread decomposition on that set: per-seed mean L1 **0.03333**, 5-seed
+**bias 0.02179**, **spread 0.02884**, L1 of the 5-seed mean chunk **0.02179**
+(identical to bias by construction). Averaging the five deterministic seeds
+removes the spread but leaves **2.2x** the bar.
+
+**Denoising steps do not help.** Dataset index 0, frames 0-5, five seeds, same
+weights:
+
+| `num_steps` | per-seed L1 | bias | spread | first-10 L1 | beats hold |
+| --- | --- | --- | --- | --- | --- |
+| 10 (default) | 0.03745 | 0.02733 | 0.02984 | 0.04084 | 1.0 |
+| 25 | 0.03920 | 0.02762 | 0.03239 | 0.04168 | 1.0 |
+| 50 | 0.03994 | 0.02778 | 0.03343 | 0.04213 | 1.0 |
+
+The bias is flat (it changes by 1.6%) while the spread grows slightly, so
+Euler-integration error is not the limiter: the per-chunk error is in the learned
+velocity field. Per-joint bias at 10 steps is
+**[0.0103, 0.0686, 0.0119, 0.0218, 0.0079, 0.0191, 0.0517] rad** (joints 1, 6 and
+3 dominate) and is essentially unchanged at 25 and 50 steps.
+
+**Closed loop on training seed 10000** (linear execution, `n_action_steps=10`,
+deterministic sampling, llvmpipe, 600 control steps):
+
+| `num_steps` | outcome | completion | steps | max joint displacement | mean | arm path | gripper min/max/final |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 10 | TIMEOUT | 0.0000 | 600 | 0.661 rad | 0.283 rad | 28.72 | 0.00015 / 0.03998 / 0.03570 |
+| 25 | TIMEOUT | 0.0576 | 600 | 0.672 rad | 0.291 rad | 30.74 | -0.00003 / 0.03987 / 0.03856 |
+
+Displacement is measured from the first recorded joint pose, which is a different
+convention from the "joint max" column of the earlier 0/6 table, so the two are
+not compared directly. More denoising steps change the trajectory by a few
+percent and still time out.
+
+**Conclusion.** Sampling-side knobs (K-chunk averaging, 10 -> 25 -> 50 Euler
+steps) cannot meet criterion 1 with this checkpoint. The limiter is the learned
+action chunk, i.e. training.
+
+### What must run next
+
+The probe config is implemented, validated, unit-tested on CPU, and smoke-tested
+on the real model for three steps. The 1,000-step run itself needs a GPU that
+passes the clock gate; locally that means fixing the Windows-side 10 W cap
+first. The remote route is the same bundle path as before:
+
+```bash
+# after the changes are committed on a clean tree
+python scripts/export_remote_bundle.py \
+  --dataset data/lerobot/train_v1 \
+  --config configs/training/smolvla_lora_overfit_cosine.yaml \
+  --output-dir outputs/remote_bundle
+outputs/remote_bundle_payload/remote_train.sh --check-only \
+  --bundle-dir outputs/remote_bundle_payload \
+  --config outputs/remote_bundle_payload/configs/training/smolvla_lora_overfit_cosine.yaml
+```
+
+Then the full run and the unchanged pre-registered evaluation (section 17):
+
+```bash
+scripts/remote_train.sh \
+  --bundle-dir outputs/remote_bundle_payload \
+  --config outputs/remote_bundle_payload/configs/training/smolvla_lora_overfit_cosine.yaml \
+  --output-dir outputs/remote/overfit_cosine
+
+.venv-ml/bin/python scripts/eval_teacher_forced.py \
+  --checkpoint outputs/remote/overfit_cosine/checkpoint-00001000 \
+  --dataset data/lerobot/train_v1 --episodes 0,1 \
+  --rule configs/evaluation/overfit_rule.yaml
+```
+
+The rule is **still unmet** until that run produces a checkpoint that passes
+criteria 1-3 and at least one of three closed-loop repeats succeeds on each of
+seeds 10000 and 10004.

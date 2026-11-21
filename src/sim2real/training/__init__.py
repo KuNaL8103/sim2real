@@ -47,6 +47,12 @@ from .normalization import (
     Normalizer,
     bundle_from_stats,
 )
+from .schedule import (
+    SCHEDULERS,
+    ScheduleError,
+    learning_rate_at_step,
+    learning_rate_trajectory,
+)
 from .tracking import TrackingError, make_tracker
 from .trainer import RunResult, Trainer, TrainerError, load_split_manifest, select_episode_ids
 from .validation import L1Report, ValidationError, evaluate_l1
@@ -72,6 +78,8 @@ __all__ = [
     "OpenVLAAdapter",
     "PolicyAdapter",
     "RunResult",
+    "SCHEDULERS",
+    "ScheduleError",
     "SmolVLAAdapter",
     "TrackingConfig",
     "TrackingError",
@@ -87,6 +95,8 @@ __all__ = [
     "encode_chunk",
     "evaluate_l1",
     "horizon_seconds",
+    "learning_rate_at_step",
+    "learning_rate_trajectory",
     "load_checkpoint",
     "load_split_manifest",
     "load_training_config",

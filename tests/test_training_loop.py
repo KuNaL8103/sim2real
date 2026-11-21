@@ -105,6 +105,52 @@ def test_resume_reproduces_the_continuation_exactly(tmp_path):
     assert resumed.adapter.state_dict_hash() == full_adapter.state_dict_hash()
 
 
+def test_cosine_schedule_is_recorded_and_resumes_exactly(tmp_path):
+    import json
+
+    from sim2real.training.schedule import learning_rate_trajectory
+
+    config = _config(
+        save_every=2,
+        max_steps=8,
+        lr=0.05,
+        lr_scheduler="cosine",
+        warmup_steps=2,
+        min_lr_ratio=0.1,
+    )
+    expected = learning_rate_trajectory(
+        peak_lr=0.05,
+        max_steps=8,
+        scheduler="cosine",
+        warmup_steps=2,
+        min_lr_ratio=0.1,
+    )
+    batches, _teacher = _batches(count=8, seed=13)
+    run_dir = tmp_path / "run"
+    result = _trainer(tmp_path, config, batches, output="run").run(max_steps=8)
+    rows = [
+        json.loads(line) for line in (run_dir / "losses.jsonl").read_text().splitlines() if line
+    ]
+    assert [row["lr"] for row in rows] == pytest.approx(expected)
+    state = json.loads((tmp_path / result.checkpoint_dir / "trainer_state.json").read_text())
+    assert state["step"] == 8
+    assert state["lr"] == pytest.approx(expected[-1])
+    assert state["lr_scheduler"] == "cosine"
+
+    # A resume recomputes the schedule from the step counter: the continuation
+    # matches the uninterrupted run step-for-step and rate-for-rate.
+    partial = _trainer(tmp_path, config, batches, output="partial").run(max_steps=4)
+    resumed = _trainer(tmp_path, config, batches, output="resumed")
+    continuation = resumed.run(max_steps=8, resume_from=partial.checkpoint_dir)
+    assert continuation.losses == pytest.approx(result.losses[4:])
+    second_half = [
+        json.loads(line)
+        for line in (tmp_path / "resumed" / "losses.jsonl").read_text().splitlines()
+        if line
+    ]
+    assert [row["lr"] for row in second_half] == pytest.approx(expected[4:])
+
+
 def test_validation_episode_in_a_batch_is_a_hard_error(tmp_path):
     config = _config()
     batches = [{"inputs": np.zeros((1, 8)), "targets": np.zeros((1, 8)), "episode_id": "val"}]

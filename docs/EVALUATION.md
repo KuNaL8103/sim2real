@@ -257,6 +257,10 @@ never trains), `STOP`. Corrupt or partial ledger lines are reported and skipped.
   call_index)`. The client sends the episode seed by default. Same seed + same
   input reproduces the chunk exactly; a different seed differs (measured max
   abs 0.263).
+- `--num-steps N` overrides the flow-matching Euler step count for a diagnostic
+  run; the default keeps the checkpoint's trained value (10). It is a
+  measurement knob, not part of the pre-registered rule, and
+  `run_eval.py --policy-num-steps` forwards it to the server.
 - Observation: 8-D state, the named uint8 images, and the task string. Reply:
   action chunk shape/dtype plus the policy step period.
 - Timeouts, malformed frames, and server death are detected and reported as
@@ -1230,3 +1234,46 @@ Reading:
   two-episode overfit checkpoint (0.0223), so "more data" and "more steps" are
   not clearly separated at this budget.
 
+
+## Sampling-side diagnosis of the overfit checkpoint (2026-11-21)
+
+Question: can the pre-registered first-step arm bar (0.010 rad) be reached
+without new weights, by averaging the five deterministic sample chunks, by
+raising the flow-matching Euler step count, or both?
+
+Tooling: `scripts/eval_teacher_forced.py --num-steps N` and the new
+`compute_seed_diagnostics` split every frame into **bias** (absolute error of
+the 5-seed mean chunk), **spread** (mean per-dimension standard deviation across
+seeds) and the per-seed mean L1 used by the rule. The default path and every
+threshold are unchanged. `scripts/policy_server.py --num-steps` and
+`run_eval.py --policy-num-steps` expose the same override to the closed loop.
+
+Checkpoint `outputs/remote/overfit_remote/checkpoint-00001000`, full
+pre-registered frame set (dataset indices 0/1, 20 frames, seeds 101-105):
+
+| quantity | value |
+| --- | --- |
+| per-seed mean arm L1 | **0.0333251 rad** (matches the recorded remote JSON) |
+| 5-seed bias | **0.02179 rad** |
+| spread | **0.02884 rad** |
+| L1 of the 5-seed mean chunk | **0.02179 rad** (identical to the bias) |
+| gripper first-step L1 | 0.0068790 m |
+
+Averaging removes the spread and still leaves 2.2x the bar, so criterion 1
+cannot be met by sampling. Raising the Euler step count on dataset index 0,
+frames 0-5, five seeds:
+
+| `num_steps` | per-seed L1 | bias | spread |
+| --- | --- | --- | --- |
+| 10 | 0.03745 | 0.02733 | 0.02984 |
+| 25 | 0.03920 | 0.02762 | 0.03239 |
+| 50 | 0.03994 | 0.02778 | 0.03343 |
+
+Bias is flat to 1.6%, so discretisation error is not the limiter. Closed loop on
+training seed 10000 (linear, `n_action_steps=10`, deterministic, llvmpipe) timed
+out at both 10 and 25 steps (completion 0.0000 and 0.0576; max joint displacement
+from the first pose 0.661 and 0.672 rad). The recorded per-episode artifacts are
+under `outputs/overfit_diag/`.
+
+Interpretation: the residual error is in the learned action chunk, not in the
+sampler. The pre-registered rule and bars are untouched and remain **unmet**.

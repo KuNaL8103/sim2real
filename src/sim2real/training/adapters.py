@@ -389,6 +389,14 @@ class SmolVLAAdapter:
         loss.backward()
 
     def optimizer_step(self, lr: float) -> None:
+        # The trainer owns the schedule, so the rate for *this* step is applied
+        # to every parameter group before the update. Ignoring ``lr`` here was a
+        # silent bug for any non-constant schedule.
+        rate = float(lr)
+        if not np.isfinite(rate) or rate <= 0.0:
+            raise AdapterError("lr must be finite and > 0")
+        for group in self.optimizer.param_groups:
+            group["lr"] = rate
         self.optimizer.step()
 
     def zero_grad(self) -> None:

@@ -512,3 +512,60 @@ PYTHONPATH=src .venv-ml/bin/python scripts/verify_remote_checkpoint.py \
 ```
 
 
+## Cosine + full-action-expert probe (prepared, not exported, not run) — 2026-11-21
+
+`configs/training/smolvla_lora_overfit_cosine.yaml` is the schedule/capacity
+probe: same two episodes, batch 4, fp32, chunk 50, seed 0, but `lr 3e-4` with a
+50-step warm-up and cosine decay to 5%, LoRA `r 64 / alpha 128`, and action-expert
+targets `q/k/v/o/gate/up/down` (resolved to **117 modules**, **14,054,400**
+trainable parameters, 3.028%). It is validated and CPU-tested, and a 3-step real
+smoke produced finite losses (`docs/TRAINING.md` section 21). The local GPU is
+still capped at 10 W / 210 MHz, so this run belongs on a machine that passes the
+clock gate.
+
+**No bundle was exported.** The exporter refuses a dirty tree on purpose, and a
+bundle taken from a dirty tree would ship a `repo.bundle` of the *old* commit
+(without `lr_scheduler`), so it could not reproduce the probe. Export after the
+changes are committed:
+
+```bash
+python scripts/export_remote_bundle.py \
+  --dataset data/lerobot/train_v1 \
+  --config configs/training/smolvla_lora_overfit_cosine.yaml \
+  --output-dir outputs/remote_bundle
+```
+
+The archive name, MANIFEST commit and `.bundle_info.json` then follow the same
+pattern as above. Remote preflight and full run:
+
+```bash
+outputs/remote_bundle_payload/remote_train.sh --check-only \
+  --bundle-dir outputs/remote_bundle_payload \
+  --config outputs/remote_bundle_payload/configs/training/smolvla_lora_overfit_cosine.yaml \
+  --output-dir outputs/remote/overfit_cosine
+
+tmux new -s sim2real
+outputs/remote_bundle_payload/remote_train.sh \
+  --bundle-dir outputs/remote_bundle_payload \
+  --config outputs/remote_bundle_payload/configs/training/smolvla_lora_overfit_cosine.yaml \
+  --output-dir outputs/remote/overfit_cosine
+```
+
+Estimated wall time: **~25-30 min** of compute on the T4 that measured 1.21
+s/step for the smaller adapter (the wider adapter is an estimate; `RUN_REPORT.json`
+records the real step time). Local verification after bringing the folder back:
+
+```bash
+PYTHONPATH=src .venv-ml/bin/python scripts/verify_remote_checkpoint.py \
+  --checkpoint outputs/remote/overfit_cosine/checkpoint-00001000 \
+  --config configs/training/smolvla_lora_overfit_cosine.yaml \
+  --run-report outputs/remote/overfit_cosine/RUN_REPORT.json \
+  --bundle-info outputs/remote_bundle/<archive>.bundle_info.json
+.venv-ml/bin/python scripts/eval_teacher_forced.py \
+  --checkpoint outputs/remote/overfit_cosine/checkpoint-00001000 \
+  --dataset data/lerobot/train_v1 --episodes 0,1 \
+  --rule configs/evaluation/overfit_rule.yaml
+```
+
+`--allow-low-clock` remains a diagnostic-only escape hatch and must not be used
+for evidence. The pre-registered rule and bars are unchanged.

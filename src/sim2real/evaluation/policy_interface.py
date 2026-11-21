@@ -387,8 +387,13 @@ class CheckpointPolicy:
         startup_timeout_s: float | None = None,
         fake_model: bool = False,
         deterministic_sampling: bool = True,
+        num_steps: int | None = None,
     ) -> None:
         root = Path(repo_root or Path(__file__).resolve().parents[3]).resolve()
+        if num_steps is not None and (
+            isinstance(num_steps, bool) or not isinstance(num_steps, int) or num_steps < 1
+        ):
+            raise PolicyError("num_steps must be an integer >= 1")
         self._repo_root = root
         self._checkpoint = Path(checkpoint_path).expanduser().resolve()
         self._metadata_path = self._checkpoint / METADATA_NAME
@@ -407,6 +412,7 @@ class CheckpointPolicy:
         )
         self._fake_model = bool(fake_model)
         self._deterministic_sampling = bool(deterministic_sampling)
+        self._num_steps = None if num_steps is None else int(num_steps)
         self._process: subprocess.Popen[bytes] | None = None
         self._ready = False
         self._stderr_lines: deque[str] = deque(maxlen=200)
@@ -420,6 +426,7 @@ class CheckpointPolicy:
             "checkpoint_hash": self.checkpoint_hash,
             "fake_model": self._fake_model,
             "deterministic_sampling": self._deterministic_sampling,
+            "num_steps": self._num_steps,
         }
 
     def _start(self) -> None:
@@ -435,6 +442,8 @@ class CheckpointPolicy:
         ]
         if self._fake_model:
             command.append("--fake-model")
+        if self._num_steps is not None:
+            command.extend(["--num-steps", str(self._num_steps)])
         environment = dict(os.environ)
         source = str(self._repo_root / "src")
         current = environment.get("PYTHONPATH", "")
@@ -535,6 +544,8 @@ class CheckpointPolicy:
             raise PolicyError(f"policy server model load failed: {ready.get('message')}")
         if ready.get("type") != "ready":
             raise PolicyError(f"expected ready, got {ready.get('type')!r}")
+        if ready.get("num_steps") is not None:
+            self.info["server_num_steps"] = int(ready["num_steps"])
 
     def start(self) -> None:
         """Start the server and complete the handshake, without resetting it.

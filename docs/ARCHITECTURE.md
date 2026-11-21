@@ -1634,6 +1634,7 @@ src/sim2real/training/
   normalization.py  mean_std/quantile for the fake path and tests
   adapters.py       PolicyAdapter, FakePolicyAdapter, SmolVLAAdapter (lazy),
                     OpenVLAAdapter (refusing stub)
+  schedule.py       constant/cosine learning-rate schedules (pure Python)
   trainer.py        deterministic loop, grad accumulation, resume, split guard
   checkpoint.py     provenance metadata and refusal on mismatch
   validation.py     offline L1, per-dimension/horizon, baselines
@@ -1682,6 +1683,14 @@ training set or a batch. `exclude_perturbed` is opt-in and false by default
 because the accepted set intentionally includes perturbed episodes that passed
 the filter.
 
+The learning rate is a pure function of the 1-based step counter
+(`training.lr_scheduler: constant | cosine`, optional linear warm-up and a
+cosine floor). `constant` is the default, so a config without the three optional
+keys keeps its hash and its optimisation result. The trainer applies the step's
+rate through `PolicyAdapter.optimizer_step(lr)` and records it in
+`losses.jsonl` and `trainer_state.json`; a resume recomputes the rate from the
+step instead of storing optimizer state.
+
 ### Checkpoint provenance
 
 `checkpoint_metadata.json` records the base id/revision, library versions, GPU,
@@ -1689,7 +1698,10 @@ git commit/dirty flag, config hash and copy, dataset root/version/hash, split,
 mixture manifest, stats-file hash, seed, step, LoRA config, camera rename map,
 action representation, chunk/n_action, dims, fps, horizon, and creation time.
 Loading refuses a mismatched stats hash, action representation, rename map, or
-config hash. Adapter weights live under `adapter/`, not in git.
+config hash. Adapter weights live under `adapter/`, not in git. The recorded
+`config_hash` is the SHA-256 of the parsed config file, which is also
+`TrainingConfig.config_hash`; the `config` object beside it is a human-readable
+projection and is not hashed.
 
 ### Offline validation and tracking
 

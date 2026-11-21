@@ -228,7 +228,10 @@ def build_metadata(
         "gpu_name": gpu_name(),
         "git_commit": provenance["git_commit"],
         "git_dirty": provenance["git_dirty"],
-        "config_hash": config_hash(config_dict),
+        # The canonical hash is the parsed config file content. ``config`` below
+        # is a projection for readers; it is not hashed, because ``to_dict``
+        # gained optional schedule fields that the file may omit.
+        "config_hash": config.config_hash,
         "config": config_dict,
         "dataset_root": dataset.get("dataset_root"),
         "dataset_version": dataset.get("dataset_version"),

@@ -22,12 +22,21 @@ from typing import Any
 
 import yaml
 
+from .schedule import SCHEDULERS
+
 SCHEMA_VERSION = 1
 FAMILIES = ("smolvla", "openvla7b")
 PRECISIONS = ("fp32", "bf16", "fp16")
 ACTION_REPRESENTATIONS = ("joint_position", "ee_delta")
 LORA_BIASES = ("none", "all", "lora_only")
 TRACKING_BACKENDS = ("none", "wandb", "mlflow")
+
+# Defaults for the optional learning-rate schedule. They reproduce the
+# historical constant-rate loop exactly, so a config without the three keys
+# keeps the same hash and the same optimisation result.
+DEFAULT_LR_SCHEDULER = "constant"
+DEFAULT_WARMUP_STEPS = 0
+DEFAULT_MIN_LR_RATIO = 0.05
 
 # Verified keys of lerobot/smolvla_base: camera1..camera3.  The default training
 # config feeds the two cameras this repository actually records (overhead and
@@ -243,6 +252,9 @@ class TrainingParams:
     deterministic: bool
     chunk_size: int
     n_action_steps: int
+    lr_scheduler: str = DEFAULT_LR_SCHEDULER
+    warmup_steps: int = DEFAULT_WARMUP_STEPS
+    min_lr_ratio: float = DEFAULT_MIN_LR_RATIO
 
     def __post_init__(self) -> None:
         if self.max_steps < 1:
@@ -265,6 +277,18 @@ class TrainingParams:
             raise ConfigError("training.chunk_size: expected >= 1")
         if not 1 <= self.n_action_steps <= self.chunk_size:
             raise ConfigError("training.n_action_steps: expected in [1, chunk_size]")
+        if self.lr_scheduler not in SCHEDULERS:
+            raise ConfigError(f"training.lr_scheduler: expected one of {list(SCHEDULERS)}")
+        if self.warmup_steps < 0:
+            raise ConfigError("training.warmup_steps: expected >= 0")
+        if self.warmup_steps > self.max_steps:
+            raise ConfigError("training.warmup_steps: expected <= training.max_steps")
+        if self.lr_scheduler == "constant" and self.warmup_steps > 0:
+            raise ConfigError(
+                "training.warmup_steps: a warm-up needs training.lr_scheduler: cosine"
+            )
+        if not math.isfinite(self.min_lr_ratio) or not 0.0 <= self.min_lr_ratio < 1.0:
+            raise ConfigError("training.min_lr_ratio: expected a finite number in [0, 1)")
 
 
 @dataclass(frozen=True)
@@ -353,6 +377,9 @@ class TrainingConfig:
                 "deterministic": self.training.deterministic,
                 "chunk_size": self.training.chunk_size,
                 "n_action_steps": self.training.n_action_steps,
+                "lr_scheduler": self.training.lr_scheduler,
+                "warmup_steps": self.training.warmup_steps,
+                "min_lr_ratio": self.training.min_lr_ratio,
             },
             "tracking": {
                 "backend": self.tracking.backend,
@@ -521,6 +548,9 @@ def parse_training_config(raw: Any, *, source: str | None = None) -> TrainingCon
             "deterministic",
             "chunk_size",
             "n_action_steps",
+            "lr_scheduler",
+            "warmup_steps",
+            "min_lr_ratio",
         },
         "training",
     )
@@ -543,6 +573,21 @@ def parse_training_config(raw: Any, *, source: str | None = None) -> TrainingCon
         chunk_size=_integer(training_raw.get("chunk_size"), "training.chunk_size", minimum=1),
         n_action_steps=_integer(
             training_raw.get("n_action_steps"), "training.n_action_steps", minimum=1
+        ),
+        lr_scheduler=_string(
+            training_raw.get("lr_scheduler", DEFAULT_LR_SCHEDULER), "training.lr_scheduler"
+        ),
+        warmup_steps=_integer(
+            training_raw.get("warmup_steps", DEFAULT_WARMUP_STEPS),
+            "training.warmup_steps",
+            minimum=0,
+        ),
+        min_lr_ratio=_number(
+            training_raw.get("min_lr_ratio", DEFAULT_MIN_LR_RATIO),
+            "training.min_lr_ratio",
+            minimum=0.0,
+            maximum=1.0,
+            inclusive_max=False,
         ),
     )
 
@@ -581,6 +626,9 @@ __all__ = [
     "ACTION_REPRESENTATIONS",
     "ConfigError",
     "DataConfig",
+    "DEFAULT_LR_SCHEDULER",
+    "DEFAULT_MIN_LR_RATIO",
+    "DEFAULT_WARMUP_STEPS",
     "FAMILIES",
     "LoraConfig",
     "ModelConfig",

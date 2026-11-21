@@ -3,9 +3,75 @@
 This is the tracked status record. The local status notes file is untracked and ignored;
 this file is authoritative for clones and CI.
 
-- Last verified test run: passed=667 failed=0 skipped=32 errors=0 | date=2026-11-18 | base_commit=27bf958
+- Last verified test run: passed=685 failed=0 skipped=32 errors=0 | date=2026-11-21 | base_commit=403b4a4
 - Last verified ROS test run: passed=699 failed=0 skipped=5 errors=0 | date=2026-11-18 | base_commit=27bf958
 - Task 1 status: complete
+
+## Overfit-probe schedule, LoRA coverage, and sampling diagnosis (2026-11-21)
+
+**Pre-registered rule: unchanged and still UNMET.** No bar in
+`configs/evaluation/overfit_rule.yaml` and no text in `docs/TRAINING.md`
+section 17 was edited.
+
+**Hardware gate: FAILED.** `nvidia-smi -q -d POWER,PERFORMANCE` reports P8,
+SM **210 MHz**, memory 405 MHz, **Current Power Limit 10.00 W** (default 60,
+max 75), with **SW Power Cap** and **SW Thermal Slowdown** active; a 10 s
+2048x2048 fp32 matmul in `.venv-ml` measured **0.631 TFLOP/s** with 12/12
+samples at 210 MHz, 4.35-8.65 W, 53-55 C, 100% utilisation. `sudo` needs a
+password and WSL has no NVIDIA power interface, so the cap cannot be lifted
+from this shell. **No local training run was started.**
+
+**Zero-retraining sampling diagnosis** on `outputs/remote/overfit_remote/
+checkpoint-00001000` (new `--num-steps` on `scripts/policy_server.py`,
+`scripts/eval_teacher_forced.py`, and `run_eval.py --policy-num-steps`; new
+bias/spread decomposition in `compute_seed_diagnostics`):
+
+| Criterion | Value | Bar | Result |
+| --- | --- | --- | --- |
+| first-step arm L1 | **0.0333251 rad** | <= 0.010 | **FAIL** |
+| first-10 beats hold-last | **1.000** | >= 0.90 | PASS |
+| gripper first-step L1 | **0.0068790 m** | <= 0.005 | **FAIL** |
+| gripper clip delta | **0.0017005 m** | < 0.002 | PASS |
+
+The full pre-registered set reproduces the recorded remote JSON exactly. Bias
+**0.02179 rad**, spread **0.02884 rad**; the 5-seed mean chunk is **0.02179**,
+i.e. averaging removes only the spread. Denoising steps do not help (dataset
+index 0, frames 0-5, five seeds): `num_steps` 10 **0.03745** / 25 **0.03920** /
+50 **0.03994** per-seed L1 with bias 0.02733 / 0.02762 / 0.02778. Closed loop on
+training seed 10000 (linear, `n_action_steps=10`, deterministic, llvmpipe) timed
+out at 10 and 25 steps (completion 0.0000 / 0.0576; 0.661 / 0.672 rad maximum
+joint displacement from the first pose). Sampling is not the limiter.
+
+**Implemented (CPU-tested, opt-in):** `training.lr_scheduler: constant|cosine`
+with `warmup_steps` and `min_lr_ratio` (`src/sim2real/training/schedule.py`;
+rate recorded in `losses.jsonl` and `trainer_state.json`; resume recomputes it
+from the step). Two silent defects fixed: `SmolVLAAdapter.optimizer_step`
+ignored its `lr` argument (any schedule would have been a no-op), and
+`checkpoint_metadata.json` hashed `config.to_dict()` instead of the canonical
+parsed-file hash (identical for every earlier config, pinned by a regression
+test at `4bf236f2…84a4a`). New probe config
+`configs/training/smolvla_lora_overfit_cosine.yaml` (episodes [0, 1], batch 4,
+lr 3e-4, warmup 50, cosine, `r 64 / alpha 128`, action-expert
+`q/k/v/o/gate/up/down`, `max_steps` 1000, `save_every` 200). Resolved against
+the loaded model: **117 modules, 14,054,400 trainable of 464,100,576 (3.028%)**
+versus 37 / 1,485,312 (0.329%) before. A 3-step real smoke was finite (losses
+4.5114 / 4.5651 / 6.2172; 3.44-4.98 s/step at 210 MHz; peak VRAM 1,966 MiB;
+lr 6.0e-06 -> 1.8e-05 as scheduled).
+
+**Counts.** Core ROS-free **685 passed / 0 failed / 32 skipped / 0 errors**
+(+18). `scripts/run_ml_tests.sh` **4 passed / 1 deselected**. The first full run
+had one transient failure in
+`tests/test_render_coordinator.py::test_pair_scheduler_serves_both_cameras_from_one_snapshot`
+(a wall-clock thread test); it passed 5/5 alone and the immediate full rerun was
+clean. `.venv-ros` and colcon were **not** re-run in this session.
+
+**Open.** The 1,000-step probe needs a GPU that passes the clock gate. No bundle
+was exported: `scripts/export_remote_bundle.py` refuses a dirty tree, and a
+dirty bundle would carry the old commit in `repo.bundle`, so it could not
+reproduce the new code. Exact post-commit commands are in
+`docs/REMOTE_TRAINING.md`. The local 10 W cap must be fixed on the Windows side
+(NVIDIA Control Panel power management / OEM profile) before any local run.
+
 
 ## Release validation status: integrated pipeline, validation matrix, deployment docs (2026-11-18)
 
@@ -630,6 +696,10 @@ MANIFEST with every file hash. No model weights or HF cache are included.
 - [ ] Run the prepared 2,000-step follow-up
   (`configs/training/smolvla_lora_overfit_remote_2000.yaml`) on a GPU that
   passes the clock/memory gate; not run and not uploaded in the remote overfit analysis.
+- [ ] Run the cosine + full-action-expert probe
+  (`configs/training/smolvla_lora_overfit_cosine.yaml`, 1,000 steps) on a GPU
+  that passes the clock gate, then apply the unchanged pre-registered rule. Not
+  run locally (10 W / 210 MHz cap) and not exported (needs a committed tree).
 - [ ] Rebuild `.venv-ml` from `scripts/setup_envs.sh --with-ml` before final
   validation (removes the unapproved scipy/mujoco installs); needs approval.
 - [x] Inference interpretation: **started under the documented exception**. Criteria
@@ -644,3 +714,9 @@ throttle **`0x24`** on 30/30 samples. The GPU health gate and remote-bundle chec
 signature. Treat the local GPU as degraded: short inference diagnostics only;
 every timing is labelled **"throttled, not a performance figure"**. No local
 training.
+
+Re-measured 2026-11-21 with `nvidia-smi -q -d POWER`: **Current Power Limit
+10.00 W** (default 60.00, max 75.00), P8, 12/12 samples at **210 MHz**,
+4.35-8.65 W, 53-55 C, SW Power Cap + SW Thermal Slowdown active, 10 s matmul
+**0.631 TFLOP/s**. The cap is a Windows-side setting; it cannot be changed from
+this WSL shell (no passwordless sudo, no NVIDIA power interface).

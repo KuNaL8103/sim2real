@@ -83,8 +83,15 @@ class FakeModel:
     def __init__(self, metadata: dict[str, Any]) -> None:
         self.chunk_size = int(metadata.get("chunk_size", 50))
         self.fps = float(metadata.get("fps", 10.0))
+        self.num_steps: int | None = None
         self._sample_seed: int | None = None
         self._call_index = 0
+
+    def set_num_steps(self, num_steps: int) -> None:
+        """Record the denoising-step request; the test double has no denoiser."""
+        if int(num_steps) < 1:
+            raise ProtocolError("num_steps must be >= 1")
+        self.num_steps = int(num_steps)
 
     def set_sample_seed(self, seed: int | None) -> None:
         self._sample_seed = None if seed is None else int(seed)
@@ -140,6 +147,25 @@ class RealModel:
         self.metadata = metadata
         self._sample_seed: int | None = None
         self._call_index = 0
+
+    @property
+    def _denoise_config(self) -> Any:
+        """The live SmolVLA config that owns the flow-matching ``num_steps``."""
+        inner = getattr(self.adapter.policy, "model", None)
+        config = getattr(inner, "config", None)
+        if config is not None and hasattr(config, "num_steps"):
+            return config
+        config = self.adapter.base_policy_config
+        if not hasattr(config, "num_steps"):
+            raise ProtocolError("this SmolVLA config has no num_steps field")
+        return config
+
+    def set_num_steps(self, num_steps: int) -> None:
+        """Override the Euler denoising step count without touching the weights."""
+        steps = int(num_steps)
+        if steps < 1:
+            raise ProtocolError("num_steps must be >= 1")
+        self._denoise_config.num_steps = steps
 
     def set_sample_seed(self, seed: int | None) -> None:
         self._sample_seed = None if seed is None else int(seed)
@@ -213,6 +239,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--fake-model", action="store_true")
     parser.add_argument("--device", default=None)
     parser.add_argument("--sample-seed", type=int, default=None)
+    parser.add_argument(
+        "--num-steps",
+        type=int,
+        default=None,
+        help="override the flow-matching denoising step count (diagnostic only)",
+    )
     args = parser.parse_args(argv)
 
     global _PROTOCOL_OUT
@@ -269,6 +301,8 @@ def main(argv: list[str] | None = None) -> int:
         model: Any = (
             FakeModel(metadata) if args.fake_model else RealModel(checkpoint, metadata, args.device)
         )
+        if args.num_steps is not None:
+            model.set_num_steps(int(args.num_steps))
     except Exception as exc:  # noqa: BLE001 - report through the protocol
         import traceback
 
@@ -281,7 +315,12 @@ def main(argv: list[str] | None = None) -> int:
     model.set_sample_seed(args.sample_seed)
     write_packet(
         _PROTOCOL_OUT,
-        {"type": "ready", "ok": True, "sample_seed": args.sample_seed},
+        {
+            "type": "ready",
+            "ok": True,
+            "sample_seed": args.sample_seed,
+            "num_steps": getattr(model, "num_steps", None),
+        },
     )
 
     while True:
