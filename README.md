@@ -298,6 +298,18 @@ uv run python scripts/collect_rollouts.py --backend mujoco --num 1 --seed 21000 
 
 Measured here: 1 episode generated in 0.199 s, outcome `success`, 44,324 bytes.
 
+```bash
+# Watch two clean pick-and-place cycles in a live MuJoCo window (needs a display)
+uv run python scripts/collect_rollouts.py --backend mujoco --num 2 --seed 20003 \
+    --out data/staging/demo
+uv run python scripts/play_episode.py --staging data/staging/demo --episodes 2
+```
+
+The viewer replays the recorded actions at 20 Hz with the full arm, table and cubes, and
+holds each final pose for one second. Two episodes last about 10 seconds; each episode
+picks one cube, with a scene reset between episodes. It is a local visualization, not
+the ROS graph.
+
 ### Running the ROS 2 stack
 
 Build and source once per shell:
