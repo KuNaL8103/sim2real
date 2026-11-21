@@ -523,10 +523,51 @@ smoke produced finite losses (`docs/TRAINING.md` section 21). The local GPU is
 still capped at 10 W / 210 MHz, so this run belongs on a machine that passes the
 clock gate.
 
-**No bundle was exported.** The exporter refuses a dirty tree on purpose, and a
-bundle taken from a dirty tree would ship a `repo.bundle` of the *old* commit
-(without `lr_scheduler`), so it could not reproduce the probe. Export after the
-changes are committed:
+**Bundle (exported and verified 2026-11-21).**
+`outputs/remote_bundle/sim2real_remote_473931e_20261121T150730Z.tar.gz`,
+**96,748,499 bytes (92.27 MiB)**, sha256
+`912da649cccd3595a79f313c8415a0d7c53f4573fea3bef265f12f4e63e69ae7`, MANIFEST
+commit `473931e555fa0bf5e9c51a78fab156a13f35ac72`, `git_dirty=false`, 12
+manifest files, dataset 40 episodes / 1,849 frames, config hash
+`0711b45caebbce8197861245305ac639ca879b28d14d9683275de678c1ab43db`. Sidecar:
+`...tar.gz.bundle_info.json`. `--check-only` was run on the extracted payload
+(placed at `outputs/remote_bundle_payload/`): **MANIFEST verified: 12 files**,
+**code commit `473931e…` is checked out clean**, Python 3.12 matches, `lerobot`
+Requires-Python satisfied, GPU identity printed, and it exited before any
+install, download or training. The run was exported from the clean commit after
+the schedule/LoRA changes, so `repo.bundle` contains that code.
+
+**Colab (T4) commands**, after uploading the archive to `/content`:
+
+```python
+%cd /content
+!sha256sum sim2real_remote_473931e_20261121T150730Z.tar.gz   # expect 912da649…69ae7
+!git clone https://github.com/KuNaL8103/sim2real.git sim2real
+%cd /content/sim2real
+!git checkout 473931e555fa0bf5e9c51a78fab156a13f35ac72
+!tar -xzf /content/sim2real_remote_473931e_20261121T150730Z.tar.gz -C .
+
+# preflight: manifest, commit, interpreter, GPU identity; no install/download/train
+!bash outputs/remote_bundle_payload/remote_train.sh --check-only \
+  --bundle-dir outputs/remote_bundle_payload \
+  --config outputs/remote_bundle_payload/configs/training/smolvla_lora_overfit_cosine.yaml
+
+# full run: pinned requirements install, two pinned HF downloads, 1,000 steps;
+# the 8 GiB memory floor and the 1,000 MHz clock floor are hard stops
+!bash outputs/remote_bundle_payload/remote_train.sh \
+  --bundle-dir outputs/remote_bundle_payload \
+  --config outputs/remote_bundle_payload/configs/training/smolvla_lora_overfit_cosine.yaml \
+  --output-dir outputs/remote/overfit_cosine
+
+# package the returned evidence
+!tar -czf /content/overfit_cosine_results.tar.gz outputs/remote/overfit_cosine
+```
+
+Do **not** add `--allow-low-clock` for evidence. The offline variant is
+unchanged: extract anywhere, then
+`outputs/remote_bundle_payload/remote_train.sh --check-only …` lets the payload
+bootstrap a clone from `repo.bundle`. The earlier generic export command below
+still applies to a future commit (the archive name follows the commit prefix):
 
 ```bash
 python scripts/export_remote_bundle.py \

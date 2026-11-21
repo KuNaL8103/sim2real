@@ -3,8 +3,8 @@
 This is the tracked status record. The local status notes file is untracked and ignored;
 this file is authoritative for clones and CI.
 
-- Last verified test run: passed=685 failed=0 skipped=32 errors=0 | date=2026-11-21 | base_commit=403b4a4
-- Last verified ROS test run: passed=699 failed=0 skipped=5 errors=0 | date=2026-11-18 | base_commit=27bf958
+- Last verified test run: passed=685 failed=0 skipped=32 errors=0 | date=2026-11-21 | base_commit=473931e
+- Last verified ROS test run: passed=717 failed=0 skipped=5 errors=0 | date=2026-11-21 | base_commit=473931e
 - Task 1 status: complete
 
 ## Overfit-probe schedule, LoRA coverage, and sampling diagnosis (2026-11-21)
@@ -59,18 +59,27 @@ versus 37 / 1,485,312 (0.329%) before. A 3-step real smoke was finite (losses
 lr 6.0e-06 -> 1.8e-05 as scheduled).
 
 **Counts.** Core ROS-free **685 passed / 0 failed / 32 skipped / 0 errors**
-(+18). `scripts/run_ml_tests.sh` **4 passed / 1 deselected**. The first full run
-had one transient failure in
-`tests/test_render_coordinator.py::test_pair_scheduler_serves_both_cameras_from_one_snapshot`
-(a wall-clock thread test); it passed 5/5 alone and the immediate full rerun was
-clean. `.venv-ros` and colcon were **not** re-run in this session.
+(+18). `.venv-ros` (sourced ROS 2 Jazzy + built workspace) **717 passed / 0
+failed / 5 skipped / 0 errors** (+18). `colcon`/`ci_parity`: **CI parity checks
+passed**, core half **683 passed / 34 skipped**, ROS half **27 tests / 0 errors
+/ 0 failures / 13 skipped** (scipy/open3d shadowed). `scripts/run_ml_tests.sh`
+**4 passed / 1 deselected**. Two transient, load-related failures were seen and
+both cleared on rerun: `tests/test_render_coordinator.py::test_pair_scheduler_serves_both_cameras_from_one_snapshot`
+(wall-clock thread test; 5/5 alone, clean full rerun) and
+`tests/test_evaluation_policy_server.py::test_cold_start_timeout_is_separate_from_call_timeout`
+(a 0.4 s wait on a spawned interpreter's `hello`; 1 fail / 2 pass alone, then
+**717/5** on the full rerun). Both are pre-existing timing tests, not new code.
 
-**Open.** The 1,000-step probe needs a GPU that passes the clock gate. No bundle
-was exported: `scripts/export_remote_bundle.py` refuses a dirty tree, and a
-dirty bundle would carry the old commit in `repo.bundle`, so it could not
-reproduce the new code. Exact post-commit commands are in
-`docs/REMOTE_TRAINING.md`. The local 10 W cap must be fixed on the Windows side
-(NVIDIA Control Panel power management / OEM profile) before any local run.
+**Open.** The 1,000-step probe needs a GPU that passes the clock gate. The
+bundle **is** exported and preflight-verified: `outputs/remote_bundle/
+sim2real_remote_473931e_20261121T150730Z.tar.gz`, **96,748,499 bytes**, sha256
+**`912da649cccd3595a79f313c8415a0d7c53f4573fea3bef265f12f4e63e69ae7`**,
+MANIFEST commit `473931e…ac72`, `git_dirty=false`; `--check-only` reported
+**12 manifest files verified**, clean commit, Python 3.12, `lerobot`
+Requires-Python satisfied, and exited before install/download/training. The
+Colab commands are in `docs/REMOTE_TRAINING.md`. The local 10 W cap must be
+fixed on the Windows side (NVIDIA Control Panel power management / OEM profile)
+before any local run.
 
 
 ## Release validation status: integrated pipeline, validation matrix, deployment docs (2026-11-18)
@@ -699,7 +708,9 @@ MANIFEST with every file hash. No model weights or HF cache are included.
 - [ ] Run the cosine + full-action-expert probe
   (`configs/training/smolvla_lora_overfit_cosine.yaml`, 1,000 steps) on a GPU
   that passes the clock gate, then apply the unchanged pre-registered rule. Not
-  run locally (10 W / 210 MHz cap) and not exported (needs a committed tree).
+  run locally (10 W / 210 MHz cap). The bundle is exported and
+  `--check-only`-verified (`sim2real_remote_473931e_20261121T150730Z.tar.gz`,
+  sha256 `912da649…69ae7`); the run itself is pending.
 - [ ] Rebuild `.venv-ml` from `scripts/setup_envs.sh --with-ml` before final
   validation (removes the unapproved scipy/mujoco installs); needs approval.
 - [x] Inference interpretation: **started under the documented exception**. Criteria
