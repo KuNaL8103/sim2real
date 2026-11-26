@@ -1099,3 +1099,274 @@ scripts/remote_train.sh \
 The rule is **still unmet** until that run produces a checkpoint that passes
 criteria 1-3 and at least one of three closed-loop repeats succeeds on each of
 seeds 10000 and 10004.
+
+## 22. Cosine + full-action-expert probe: returned run and pre-registered result (2026-11-22)
+
+Section 17's rule and every bar in `configs/evaluation/overfit_rule.yaml` are
+**unchanged**. This section reports the returned 1,000-step run against them.
+
+### Provenance and the low-clock deviation
+
+| Item | Value |
+| --- | --- |
+| Bundle | `sim2real_remote_473931e_20261121T150730Z.tar.gz`, sha256 `912da649…69ae7` |
+| MANIFEST commit / config hash | `473931e555fa0bf5e9c51a78fab156a13f35ac72` / `0711b45c…43db` |
+| Checkpoint metadata | `git_commit=473931e…ac72`, **`git_dirty=false`**, `step=1000` |
+| GPU / driver | Tesla T4, 15,360 MiB, driver 580.82.07, `nvidia-smi` CUDA 13.0 |
+| RUN_REPORT `overrides` | **`["low_clock"]`** |
+| Wall time / step time | **1,242 s** (20.7 min) / median **1.161 s**, mean 1.158 s |
+| Peak VRAM / host RSS | 1,961.7 MiB (`max_memory_used` 2,143 MiB) / 3,972.1 MiB |
+
+**The clock gate did not pass cleanly, so this is a labelled protocol
+deviation.** The preflight 10 s matmul measured a **median 705 MHz** SM clock
+(min 630, max 915) with HW Slowdown + SW Power Cap + SW Thermal Slowdown listed,
+which is below the 1,000 MHz floor; the run continued only with
+`--allow-low-clock` and recorded `overrides: ["low_clock"]`. The training
+monitor, however, sampled **1,227** points with a **median 1,005 MHz** SM clock
+(max power 80.13 W, max temperature 79 C). Both numbers are reported because
+they differ: the preflight matmul under-read the sustained training clock. This
+run is **not** a healthy-GPU result and **not** a performance figure; it is a
+low-clock protocol deviation whose decision numbers still apply unchanged.
+
+### Training loss (advisory only)
+
+| Window | Mean loss |
+| --- | --- |
+| steps 1-20 | 2.0067 |
+| 181-200 | 0.4080 |
+| 381-400 | 0.2631 |
+| 581-600 | 0.1378 |
+| 781-800 | 0.1145 |
+| 981-1,000 | **0.0933** |
+
+Minimum **0.01628** at step 996. The 20-step mean is below the 0.1 advisory
+threshold, which the runner records as `converged: true`; that flag is advisory
+and is **not** a pass criterion. The measured schedule was peak **3e-4** at step
+50, **1.695e-4** at 500 and **1.5e-5** at 1,000.
+
+### Criteria 1-3 on every saved checkpoint
+
+Same protocol as section 17: dataset indices 0 and 1, frames 0-5/10/20/30/40
+(20 frames), mean over the five deterministic sample seeds 101-105, physical
+units. `bias` is the absolute error of the 5-seed mean chunk (identical to the
+mean-chunk L1), `spread` is the mean per-dimension standard deviation across
+seeds.
+
+| Checkpoint | arm L1 (<= 0.010) | beats hold (>= 0.90) | gripper (<= 0.005) | clip delta (< 0.002) | bias | spread | mean-chunk L1 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 200 | 0.05390 **FAIL** | 0.850 **FAIL** | 0.00890 FAIL | 0.00085 PASS | 0.04187 | 0.04229 | 0.04187 |
+| 400 | 0.04627 **FAIL** | 1.000 PASS | 0.00716 FAIL | 0.00150 PASS | 0.03477 | 0.03899 | 0.03477 |
+| 600 | 0.03106 **FAIL** | 1.000 PASS | 0.00539 FAIL | 0.00102 PASS | 0.01840 | 0.03023 | 0.01840 |
+| 800 | 0.02640 **FAIL** | 1.000 PASS | 0.00452 PASS | 0.00066 PASS | 0.01528 | 0.02555 | 0.01528 |
+| **1,000** | **0.02283 FAIL** | **1.000 PASS** | **0.00411 PASS** | **0.00059 PASS** | **0.01319** | **0.02236** | **0.01319** |
+
+Three of the four bars pass at step 1,000; **criterion 1 fails at 2.3x the bar**.
+The bias alone is **0.01319 rad**, still **1.3x** the 0.010 bar, so a perfectly
+denoised sampler could not pass either. Per-dimension bias at 1,000 is
+**[0.0056, 0.0217, 0.0128, 0.0198, 0.0051, 0.0098, 0.0175] rad** (joints 1, 3 and
+6 dominate) and the gripper bias is 0.0029 m.
+
+### Secondary closed-loop check (training seeds, unchanged protocol)
+
+Seeds 10000 and 10004, 3 deterministic repeats each (sample seeds 10000 /
+900100 / 900200 and 10004 / 900104 / 900204), `execution: linear`,
+`n_action_steps: 10`, 600 control steps maximum. The scripted expert succeeds on
+both seeds (93 control steps each). `starts_in_success_region` is **false** for
+all six episodes, so none of these results is the known trivial-spawn artifact.
+
+| Seed | Repeat | Sample seed | Result | Completion | Steps | Max / mean deviation from expert | First 0.1 rad exit | Fraction > 0.1 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 10000 | 0 | 10000 | TIMEOUT | 0.0433 | 600 | 0.350 / 0.117 rad | step 4 | 0.419 |
+| 10000 | 1 | 900100 | **SUCCESS** | **0.9626** | 97 | 0.302 / 0.0677 rad | step 6 | 0.194 |
+| 10000 | 2 | 900200 | **SUCCESS** | **0.9828** | 96 | 0.306 / 0.0815 rad | step 5 | 0.301 |
+| 10004 | 0 | 10004 | TIMEOUT | 0.0000 | 600 | 0.582 / 0.300 rad | step 6 | 0.914 |
+| 10004 | 1 | 900104 | TIMEOUT | 0.0000 | 600 | 0.567 / 0.310 rad | step 5 | 0.892 |
+| 10004 | 2 | 900204 | TIMEOUT | 0.0000 | 600 | 0.587 / 0.304 rad | step 6 | 0.731 |
+
+**Seed 10000: 2/3 success (passes the "at least one of three" condition). Seed
+10004: 0/3 (fails it).** The secondary check therefore **fails as a whole**.
+
+The deviation columns are measured against the paired expert's executed joint
+trajectory at the same control step (1:1, 20 Hz). They are a diagnostic, not a
+target: on the two successful episodes the arm reaches the zone by a different
+path than the scripted expert, which is why the deviation stays large there and
+the 0.1 rad tube is not a success criterion. Unintended-collision flags were 3 on
+both successes and 11-26 on the failures; `collision_count` is not a safety
+signal.
+
+### Side by side with the baseline probe
+
+| Quantity | `overfit_remote` (1,000 steps, constant 1e-4, r=32 q/v) | `overfit_cosine` (1,000 steps, cosine 3e-4, r=64 all expert) |
+| --- | --- | --- |
+| first-step arm L1 | 0.0333 rad | **0.02283 rad** |
+| bias | 0.0218 rad | **0.01319 rad** |
+| gripper first-step L1 | 0.00688 m | **0.00411 m** (now passing) |
+| first-10 beats hold | 1.00 | 1.00 |
+| clip delta | 0.00170 m | 0.00059 m |
+| closed loop, training seeds | 0/6 (all TIMEOUT) | **2/6** (10000: 2/3; 10004: 0/3) |
+| GPU / protocol | T4 run with three protocol overrides | T4, `overrides: ["low_clock"]` |
+
+**Scene caveat (corrected in section 23).** The two closed-loop rows above were
+measured before the scene-reproduction fix: seed 10000 was the recorded scene,
+but seed 10004 was reset at generation index 0 instead of 4, i.e. an unseen
+scene. Section 23 re-measures both checkpoints on the recorded scenes and
+replaces these numbers; the teacher-forced rows are unaffected because they read
+the dataset directly.
+
+### Verdict
+
+**The pre-registered rule is still UNMET.** Criteria 1-3: criterion 1 fails
+(0.0228 vs 0.010), criteria 2 and 3 pass. Secondary closed loop: fails because
+seed 10004 is 0/3. The run is a labelled low-clock deviation, not a
+healthy-GPU result.
+
+The interpretation-table row is **"fail, error still falling -> under-training"**:
+the arm error fell 0.0539 -> 0.0463 -> 0.0311 -> 0.0264 -> 0.0228 and the bias
+0.0419 -> 0.0132, while the last-20-step loss fell from 0.1145 (781-800) to
+0.0933 (981-1,000). The next single change, in the section 17 order, would be
+another optimisation-budget increase at this schedule/rank; no change was made
+or run here, and the bars are not edited.
+
+## 23. Scene-reproduction fix and the corrected cosine-probe verdict (2026-11-26)
+
+Section 17's rule and every bar in `configs/evaluation/overfit_rule.yaml` are
+**unchanged**. The teacher-forced numbers in section 22 stand as recorded; this
+section corrects the **closed-loop** side, which had been measured on the wrong
+scenes for three of the four training episodes, and records the fix.
+
+### The defect
+
+`run_eval_episode` derives the reset scene as
+`derive_episode_seed(seed, episode_index)` and passes the same `episode_index`
+to the randomization sampler. The closed-loop convention passed the dataset
+*position* (0, 1, 2, 3) as the episode index, but every dataset episode was
+generated at its own **generation** index:
+
+| Dataset index | Episode | Seed | Generation index | Recorded `randomization_seed` |
+| --- | --- | --- | --- | --- |
+| 0 | `..._ep0000` | 10000 | 0 | 3013166615 |
+| 1 | `..._ep0004` | 10004 | **4** | 3273369978 |
+| 2 | `..._ep0008` | 10008 | **8** | 3819596156 |
+| 3 | `..._ep0009` | 10009 | **9** | 606241910 |
+
+`derive_episode_seed(10004, 0) = 704825159` is a different scene from the
+recorded `3273369978`. The measured reset poses show it directly (red cube, x/y
+in metres, yaw about z):
+
+| Requested scene | Red cube xyz | Yaw |
+| --- | --- | --- |
+| ep0004, generation 4 (recorded) | (0.42349, **-0.14615**) | **147.15 deg** |
+| ep0004, generation 0 (old code) | (0.42752, **0.19798**) | **134.13 deg** |
+| ep0008, generation 8 (recorded) | (0.38621, **-0.15982**) | **-128.88 deg** |
+| ep0008, generation 2 (old code) | (0.43165, **0.04021**) | **60.73 deg** |
+
+So the earlier "training seed" runs for ep0004, ep0008 and ep0009 were
+**unseen-scene tests**; only seed 10000 / ep0000 was a true training scene.
+
+### The fix
+
+- `src/sim2real/evaluation/scene_seed.py` maps a dataset index to its recorded
+  `(seed, generation episode_index, randomization_seed)` via
+  `meta/sim2real_split.json` + the staging sidecar, verifies
+  `derive_episode_seed(seed, index) == randomization_seed`, and raises
+  `SceneSeedError` if anything is missing, duplicated or inconsistent.
+- `run_eval_episode(..., training_scene=scene)` validates the request against
+  the recorded scene **before** the try/except, so a position/index confusion is
+  a hard error rather than a `POLICY_ERROR` record. Evaluation seeds keep the
+  previous behaviour (no scene passed).
+- CPU tests cover the mapping, every failure path, the runner refusal, and the
+  real dataset: all **40/40** `train_v1` episodes reproduce their recorded
+  `randomization_seed`, and index 1 resolves to generation 4.
+
+### Corrected secondary check (both checkpoints, recorded scenes)
+
+Linear, `n_action_steps=10`, deterministic sampling, 600 control-step cap,
+`startup_timeout_s=180`, llvmpipe. Sample seeds r0/r1/r2 are
+`seed` / `9001xx` / `9002xx`; `starts_in_success_region` is **false for every
+row below**. Deviation is measured against the scripted expert on the same
+recorded scene (1:1 at 20 Hz, overlapping prefix).
+
+**Cosine probe, `checkpoint-00001000`** (12 episodes, 767.5 s wall):
+
+| Ds | Episode | Seed/gen | R | Sample | Result | Completion | Steps | Max/mean dev (rad) | 0.1 exit | Frac | Wall |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 0 | ep0000 | 10000/0 | 0 | 10000 | TIMEOUT | 0.0433 | 600 | 0.350/0.117 | 4 | 0.419 | 163.7 s |
+| 0 | ep0000 | 10000/0 | 1 | 900100 | **SUCCESS** | **0.9626** | 97 | 0.302/0.068 | 6 | 0.194 | 22.4 s |
+| 0 | ep0000 | 10000/0 | 2 | 900200 | **SUCCESS** | **0.9828** | 96 | 0.306/0.082 | 5 | 0.301 | 13.8 s |
+| 1 | ep0004 | 10004/4 | 0 | 10004 | **SUCCESS** | **0.7567** | 90 | 0.295/0.063 | 40 | 0.180 | 13.5 s |
+| 1 | ep0004 | 10004/4 | 1 | 900104 | TIMEOUT | 0.0000 | 600 | 0.342/0.073 | 33 | 0.157 | 72.7 s |
+| 1 | ep0004 | 10004/4 | 2 | 900204 | TIMEOUT | 0.1077 | 600 | 0.323/0.060 | 36 | 0.169 | 87.2 s |
+| 2 | ep0008 | 10008/8 | 0 | 10008 | TIMEOUT | 0.2791 | 600 | 0.369/0.120 | 17 | 0.429 | 72.6 s |
+| 2 | ep0008 | 10008/8 | 1 | 900108 | SUCCESS* | 0.0891 | 379 | 0.345/0.100 | 16 | 0.319 | 45.4 s |
+| 2 | ep0008 | 10008/8 | 2 | 900208 | TIMEOUT | 0.1201 | 600 | 0.335/0.114 | 16 | 0.440 | 66.9 s |
+| 3 | ep0009 | 10009/9 | 0 | 10009 | TIMEOUT | 0.0000 | 600 | 0.346/0.110 | 6 | 0.582 | 64.9 s |
+| 3 | ep0009 | 10009/9 | 1 | 900109 | TIMEOUT | 0.0000 | 600 | 0.401/0.135 | 13 | 0.626 | 65.8 s |
+| 3 | ep0009 | 10009/9 | 2 | 900209 | TIMEOUT | 0.0000 | 600 | 0.330/0.128 | 6 | 0.692 | 72.1 s |
+
+`SUCCESS*` is a **borderline success-definition artifact, not manipulation**: the
+cube started 0.06050 m from the zone centre (0.5 mm outside the 0.060 tolerance),
+the policy nudged it **5.9 mm**, and it ended 0.05511 m from the centre against a
+0.055 m allowed radius (0.11 mm inside), so the run terminated SUCCESS with
+completion 0.089. Counting it as manipulation would repeat the 9b false-positive
+mistake; the honest count is **3/12 genuine successes** for this checkpoint
+(ep0000 2, ep0004 1, ep0008 0, ep0009 0).
+
+**Baseline `overfit_remote`, `checkpoint-00001000`** (12 episodes, 810.3 s wall):
+**0/12, all TIMEOUT**, every row 600 steps. Completions were 0.0 except ep0004
+r0 0.2824 and ep0009 r0 0.2566; max/mean deviation 0.294-0.505 / 0.123-0.244 rad.
+Not a single success on any recorded training scene.
+
+### What the corrected scenes mean
+
+- **Secondary check on the two required seeds: PASSES.** Seed 10000 (ep0000) is
+  **2/3** and seed 10004 (ep0004) is **1/3**; §17 requires at least one of three
+  on each. Before the fix, seed 10004 was 0/3 on an unseen scene.
+- Across the four recorded scenes the probe succeeds **3/12** genuinely
+  (10008 0/3, 10009 0/3), against **0/12** for the baseline.
+- The earlier records must be re-read: the 9c **0/4** (indices 0-3) was a true
+  training-scene test only for index 0; the 10b **0/6** (seeds 10000/10004) only
+  for seed 10000; the 9c/9d/9e **n_action_steps=50** comparison only for seed
+  10000. The others were unseen-scene measurements and are no longer evidence
+  about training-scene reproduction.
+
+### Teacher-forced criteria: unchanged, no re-run needed
+
+`scripts/eval_teacher_forced.py` reads frames **from the dataset itself**
+(`data/lerobot/train_v1`, episode indices 0 and 1) and feeds the recorded
+observation to the model; it never resets a MuJoCo scene and never derives a
+randomization seed. The episode mapping therefore cannot change which frames or
+actions are compared, so the step-1,000 result stands unchanged: arm
+**0.02283 rad** (FAIL), first-10 beats hold **1.000** (PASS), gripper
+**0.00411 m** (PASS), clip **0.00059 m** (PASS), bias **0.01319**, spread
+**0.02236**.
+
+### Verdict with the corrected scenes
+
+| Criterion | Value | Bar | Result |
+| --- | --- | --- | --- |
+| first-step arm L1 | **0.02283 rad** | <= 0.010 | **FAIL** (2.3x) |
+| first-10 beats hold-last | 1.000 | >= 0.90 | PASS |
+| gripper first-step L1 | 0.00411 m | <= 0.005 | PASS |
+| gripper clip delta | 0.00059 m | < 0.002 | PASS |
+| secondary closed loop | **2/3 on 10000, 1/3 on 10004** | >= 1/3 each | **PASS** |
+
+**The pre-registered rule is still UNMET because criterion 1 fails**, and the
+run remains a low-clock protocol deviation (`overrides: ["low_clock"]`). With
+the corrected scenes the pipeline now shows both behaviours §17 asks for:
+teacher-forced criteria 2-3 pass and the closed loop succeeds on both required
+training seeds, while the first-step arm error remains 2.3x the bar and the bias
+alone (0.01319) is 1.3x it.
+
+### Budget for the next run (not started)
+
+Measured step time on the T4: **1.161 s** (median, low-clock label).
+
+| Steps | Compute (estimate) | Plus load/checkpoint overhead |
+| --- | --- | --- |
+| 2,000 | 1,161 s = **19.4 min** | about 21-22 min |
+| 3,000 | 1,741 s = **29.0 min** | about 31-32 min |
+
+VRAM at r=64: peak **1,961.7 MiB** (max used 2,143 MiB) on a 15,360 MiB T4, so
+about **12.9 GiB free**; the 3-step local smoke at batch 4 used 1,966 MiB of
+6,141 MiB (~4.1 GiB free) but the local GPU is still 10 W / 210 MHz. No run was
+started and no bundle was exported.

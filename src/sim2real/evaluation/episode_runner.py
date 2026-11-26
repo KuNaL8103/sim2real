@@ -38,6 +38,7 @@ from sim2real.evaluation.records import (
     task_completion,
     wilson_interval,
 )
+from sim2real.evaluation.scene_seed import TrainingScene, validate_training_scene
 from sim2real.expert import derive_episode_seed, load_expert_config, parse_instruction
 from sim2real.expert.rollout import _success_check
 from sim2real.sim.reset_handler import reset_environment
@@ -208,9 +209,22 @@ def run_eval_episode(
     randomization_dir: str | None = None,
     filter_config: Any,
     expert_config: Any | None = None,
+    training_scene: TrainingScene | None = None,
 ) -> EvalEpisodeRecord:
-    """Run one closed-loop episode and always return a validated record."""
+    """Run one closed-loop episode and always return a validated record.
+
+    ``episode_index`` is the **generation** index: the randomization sampler is
+    a function of ``(derive_episode_seed(seed, episode_index), episode_index)``.
+    For a training-scene check, resolve the recorded scene with
+    :func:`sim2real.evaluation.scene_seed.scene_for_dataset_index` and pass it as
+    ``training_scene``; this function then refuses any seed or index that would
+    reset a different scene. Evaluation seeds keep the previous behaviour.
+    """
     settings = config.settings
+    if training_scene is not None:
+        # A programming error must not be downgraded to a POLICY_ERROR record:
+        # validate outside the try/except below.
+        validate_training_scene(training_scene, seed=int(seed), episode_index=int(episode_index))
     expert = expert_config or load_expert_config("configs/expert")
     renderer = renderer_label(backend, settings.renderer)
     episode_id = f"{eval_run_id}_ep{episode_index:04d}"

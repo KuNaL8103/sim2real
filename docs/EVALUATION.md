@@ -534,6 +534,14 @@ recorded profile, live llvmpipe:
 | 10 | **0/4** | 4 TIMEOUT | 0 / 0.0594 / 0 / 0 | 0.437-0.538 | 0.068-0.093 |
 | 50 | **0/4** | 4 TIMEOUT | ~0 | 0.350-0.426 | 0.049-0.067 |
 
+**Scene-reproduction correction (2026-11-26).** This table passed the dataset
+*position* as the episode index, but each episode was generated at its own
+generation index (ep0000 -> 0, ep0004 -> 4, ep0008 -> 8, ep0009 -> 9). Only
+**index 0 / seed 10000** was a true training scene; the other three were reset at
+generation indices 0, 2 and 3, i.e. on unseen scenes. The **n=10 and n=50 rows
+are a training-scene test for seed 10000 only**; the corrected measurement is in
+`docs/TRAINING.md` section 23 and below.
+
 Policy call median was 1.35-1.45 s. The policy fails on **training** seeds at both
 the 1 s and the training 5 s chunk horizon, so the 1/30 evaluation result is not
 a generalisation gap: it is a policy that does not reproduce its training
@@ -1192,6 +1200,13 @@ Timings are **throttled, not a performance figure**.
 tube: every episode left it by policy step 1-5, i.e. in the first chunk or the
 one after it. Elapsed 65-165 s per episode.
 
+**Scene-reproduction correction (2026-11-26).** Seed 10000 was the recorded
+scene; seed 10004 was reset at generation index 0 instead of 4, so only **3 of
+these 6 episodes** were true training-scene tests. The corrected measurement on
+the recorded scenes is 2/3 on seed 10000 and **1/3 on seed 10004**
+(`docs/TRAINING.md` section 23), so this 0/6 row is superseded and must not be
+quoted as a training-scene result for seed 10004.
+
 The earlier 20000/20004 runs are **not** the pre-registered secondary check:
 those seeds are evaluation seeds, so a result there would measure generalisation
 to new poses. They also produced no usable measurement (0 control steps).
@@ -1277,3 +1292,111 @@ under `outputs/overfit_diag/`.
 
 Interpretation: the residual error is in the learned action chunk, not in the
 sampler. The pre-registered rule and bars are untouched and remain **unmet**.
+
+## Cosine probe in closed loop on the training seeds (2026-11-22)
+
+> **Superseded on the scene dimension (2026-11-26).** Seed 10004 below was reset
+> at generation index 0 instead of its recorded 4, so only the seed-10000 rows
+> are true training scenes. See "Scene reproduction rule and the corrected
+> training-scene table" at the end of this document; the teacher-forced numbers
+> in `docs/TRAINING.md` section 22 are unaffected.
+
+Checkpoint `outputs/remote/overfit_cosine/checkpoint-00001000` (cosine schedule,
+`r 64`, full action-expert LoRA), linear execution, `n_action_steps=10`,
+deterministic sampling, llvmpipe, 600 control-step cap, T4 run with
+`overrides: ["low_clock"]` (see `docs/TRAINING.md` section 22).
+
+Six episodes: seeds 10000 and 10004 with sample seeds 10000/900100/900200 and
+10004/900104/900204. `starts_in_success_region` is **false** for all six, so no
+result here is the trivial-spawn artifact. Both seeds are expert successes (93
+control steps each), which makes the seed-10004 failures policy-only.
+
+| Seed | Repeat | Result | Completion | Steps | Max / mean deviation from expert | First 0.1 rad exit | Fraction > 0.1 | Collision flags |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 10000 | 0 | TIMEOUT | 0.0433 | 600 | 0.350 / 0.117 rad | 4 | 0.419 | 26 |
+| 10000 | 1 | **SUCCESS** | **0.9626** | 97 | 0.302 / 0.0677 rad | 6 | 0.194 | 3 |
+| 10000 | 2 | **SUCCESS** | **0.9828** | 96 | 0.306 / 0.0815 rad | 5 | 0.301 | 3 |
+| 10004 | 0 | TIMEOUT | 0.0000 | 600 | 0.582 / 0.300 rad | 6 | 0.914 | 23 |
+| 10004 | 1 | TIMEOUT | 0.0000 | 600 | 0.567 / 0.310 rad | 5 | 0.892 | 11 |
+| 10004 | 2 | TIMEOUT | 0.0000 | 600 | 0.587 / 0.304 rad | 6 | 0.731 | 23 |
+
+**Definition used for the deviation columns.** The paired scripted expert is run
+on a fresh backend from the same seed; both trajectories step at 20 Hz, so step
+`t` aligns 1:1. The value is `max_j |q_policy(t, j) - q_expert(t, j)|` over the
+seven arm joints, summarised as max and mean over the **overlapping prefix** (the
+policy's 600 steps versus the expert's 93), plus the first step where it exceeds
+0.1 rad and the fraction of overlapping steps above it. This is a diagnostic of
+*how* the policy moved, not a pass criterion: a successful episode can legitimately
+diverge from the scripted path, and both successes here show a 0.30 rad maximum
+while still reaching the zone (completion 0.96 and 0.98 in about the expert's 93
+steps).
+
+**Reading.** The policy now solves seed 10000 on 2 of 3 deterministic repeats and
+fails seed 10004 on all three, where the deviation is roughly twice as large
+(0.57-0.59 rad max, about 0.30 rad mean, 73-91 % of steps above 0.1 rad) and
+`task_completion` stays 0.0 (the cube ends no closer to the zone than it
+started). The pre-registered secondary condition
+("at least one success per seed") therefore fails on 10004. The earlier baseline
+checkpoint under the same protocol was 0/6, all TIMEOUT; these records are the
+first closed-loop successes on a recorded training seed that are not
+start-in-region artifacts, but they do not satisfy the rule.
+
+`collision_count` is a contact-flag count, not a safety signal, and the 26 and
+23 counts on timeouts mainly reflect a stalled arm pressing against the scene;
+they are reported for completeness only.
+
+## Scene reproduction rule and the corrected training-scene table (2026-11-26)
+
+**Rule.** A dataset episode was generated at its own **generation** episode
+index. The randomization sampler is a function of
+`(derive_episode_seed(seed, generation_index), generation_index)`, so a
+closed-loop check must pass the generation index, not the dataset position.
+Resolve it with `sim2real.evaluation.scene_seed.scene_for_dataset_index()` and
+pass the result as `run_eval_episode(..., training_scene=scene)`; the runner then
+refuses any seed or index that would reset a different scene, and the helper
+raises `SceneSeedError` when the split manifest or the staging sidecar is
+missing or inconsistent. Evaluation seeds keep the previous behaviour.
+
+| Dataset index | Episode | Seed | Generation index | Recorded `randomization_seed` |
+| --- | --- | --- | --- | --- |
+| 0 | `..._ep0000` | 10000 | 0 | 3013166615 |
+| 1 | `..._ep0004` | 10004 | 4 | 3273369978 |
+| 2 | `..._ep0008` | 10008 | 8 | 3819596156 |
+| 3 | `..._ep0009` | 10009 | 9 | 606241910 |
+
+The measured scene difference is large: the red cube for ep0004 sits at
+(0.42349, -0.14615) yaw 147.15 deg on the recorded scene versus
+(0.42752, 0.19798) yaw 134.13 deg at generation 0; for ep0008 it is
+(0.38621, -0.15982) yaw -128.88 deg versus (0.43165, 0.04021) yaw 60.73 deg.
+
+**Corrected results** (linear, `n_action_steps=10`, 3 deterministic repeats,
+600-step cap, `startup_timeout_s=180`, llvmpipe, `starts_in_success_region=false`
+for every episode). `r0/r1/r2` are success flags with completion in brackets.
+
+| Ds | Episode | Seed/gen | Cosine probe | Baseline `overfit_remote` |
+| --- | --- | --- | --- | --- |
+| 0 | ep0000 | 10000/0 | **2/3** (0.043 / **0.963** / **0.983**) | 0/3 (0 / 0 / 0) |
+| 1 | ep0004 | 10004/4 | **1/3** (**0.757** / 0 / 0.108) | 0/3 (0.282 / 0.003 / 0) |
+| 2 | ep0008 | 10008/8 | 0/3 genuine (0.279 / 0.089* / 0.120) | 0/3 (0 / 0 / 0) |
+| 3 | ep0009 | 10009/9 | 0/3 (0 / 0 / 0) | 0/3 (0.257 / 0 / 0) |
+
+Totals: cosine **3/12 genuine** (4/12 if the starred run is counted), baseline
+**0/12**, all baseline episodes TIMEOUT at 600 steps.
+
+`*` **Borderline success artifact, not manipulation.** The ep0008 r1 run started
+0.06050 m from the zone centre (0.5 mm outside the 0.060 tolerance), moved the
+cube **5.9 mm** and ended 0.05511 m from the centre against a 0.055 m allowed
+radius (0.11 mm inside), so it terminated SUCCESS with completion 0.089. It is
+the same class as the 9b false positive and is excluded from the genuine count.
+
+**What this changes.** Seed 10000 remains 2/3 as previously measured. Seed 10004
+goes from **0/3 on an unseen scene to 1/3 on the recorded scene**, so the
+pre-registered secondary condition ("at least one success on each of 10000 and
+10004") now **passes**. The 4-episode picture is still uneven: ep0008/ep0009 are
+0/3. The earlier 9c **0/4** (indices 0-3) is a training-scene test only for
+index 0, the 10b **0/6** (seeds 10000/10004) only for seed 10000, and the
+9c/9d/9e **n=50** table only for seed 10000.
+
+The pre-registered rule as a whole is unchanged and still **UNMET** because
+criterion 1 (first-step arm L1 0.02283 rad vs 0.010) fails; the teacher-forced
+evaluation reads dataset frames directly and is unaffected by this fix.

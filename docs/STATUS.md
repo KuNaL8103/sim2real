@@ -3,7 +3,7 @@
 This is the tracked status record. The local status notes file is untracked and ignored;
 this file is authoritative for clones and CI.
 
-- Last verified test run: passed=685 failed=0 skipped=32 errors=0 | date=2026-11-21 | base_commit=473931e
+- Last verified test run: passed=695 failed=0 skipped=32 errors=0 | date=2026-11-26 | base_commit=ef58c89
 - Last verified ROS test run: passed=717 failed=0 skipped=5 errors=0 | date=2026-11-21 | base_commit=473931e
 - Task 1 status: complete
 
@@ -65,21 +65,60 @@ passed**, core half **683 passed / 34 skipped**, ROS half **27 tests / 0 errors
 / 0 failures / 13 skipped** (scipy/open3d shadowed). `scripts/run_ml_tests.sh`
 **4 passed / 1 deselected**. Two transient, load-related failures were seen and
 both cleared on rerun: `tests/test_render_coordinator.py::test_pair_scheduler_serves_both_cameras_from_one_snapshot`
-(wall-clock thread test; 5/5 alone, clean full rerun) and
+(wall-clock thread test; it recurred once on 2026-11-22, passed 5/5 on three isolated
+runs and in the full rerun) and
 `tests/test_evaluation_policy_server.py::test_cold_start_timeout_is_separate_from_call_timeout`
 (a 0.4 s wait on a spawned interpreter's `hello`; 1 fail / 2 pass alone, then
 **717/5** on the full rerun). Both are pre-existing timing tests, not new code.
 
-**Open.** The 1,000-step probe needs a GPU that passes the clock gate. The
-bundle **is** exported and preflight-verified: `outputs/remote_bundle/
-sim2real_remote_473931e_20261121T150730Z.tar.gz`, **96,748,499 bytes**, sha256
-**`912da649cccd3595a79f313c8415a0d7c53f4573fea3bef265f12f4e63e69ae7`**,
-MANIFEST commit `473931e…ac72`, `git_dirty=false`; `--check-only` reported
-**12 manifest files verified**, clean commit, Python 3.12, `lerobot`
-Requires-Python satisfied, and exited before install/download/training. The
-Colab commands are in `docs/REMOTE_TRAINING.md`. The local 10 W cap must be
-fixed on the Windows side (NVIDIA Control Panel power management / OEM profile)
-before any local run.
+**Remote probe returned and evaluated; scene mapping corrected (2026-11-26).**
+`outputs/remote/overfit_cosine/` came back from the bundle above: Tesla T4,
+checkpoint metadata `git_commit=473931e…ac72`, **`git_dirty=false`**,
+**`overrides: ["low_clock"]`** (preflight 10 s matmul median **705 MHz**, min 630
+/ max 915; training monitor median **1,005 MHz** over 1,227 samples, max power
+80.13 W, max temp 79 C), wall **1,242 s**, median step **1.161 s**, peak VRAM
+**1,961.7 MiB**, host RSS **3,972.1 MiB**, last-20-step mean loss **0.0933**
+(advisory; minimum 0.01628 at step 996). The local verifier (CPU handshake,
+`--accept-overrides`) reports **checkpoint verified**, run report verified and
+bundle provenance verified. This is a labelled low-clock deviation, **not** a
+healthy-GPU or performance result.
+
+**Rule verdict (unchanged bars): UNMET.** Step 1,000 teacher-forced: arm L1
+**0.02283 rad** (**FAIL**, 2.3x), first-10 beats hold **1.000** (PASS), gripper
+**0.00411 m** (PASS), clip **0.00059 m** (PASS), bias **0.01319 rad** (1.3x the
+bar on its own), spread **0.02236 rad**. Trajectory 0.05390 -> 0.04627 ->
+0.03106 -> 0.02640 -> 0.02283; the gripper crosses its bar between 600 and 800.
+These numbers are unaffected by the scene fix because the teacher-forced
+evaluation reads dataset frames directly.
+
+**Scene-reproduction defect fixed.** The closed loop had passed the dataset
+*position* as the episode index; each episode was generated at its own
+generation index (ep0000 -> 0, ep0004 -> 4, ep0008 -> 8, ep0009 -> 9), so
+ep0004/ep0008/ep0009 were reset on unseen scenes (ep0004 red cube at y=+0.198
+instead of -0.146, yaw 134 deg instead of 147 deg). Added
+`src/sim2real/evaluation/scene_seed.py` (dataset index -> recorded seed,
+generation index, randomization seed; hard error if unavailable),
+`run_eval_episode(..., training_scene=...)` refusal, and CPU tests including
+**40/40** `train_v1` episodes reproducing their recorded `randomization_seed`.
+Re-measured on the recorded scenes (linear, `n_action_steps=10`, 3 repeats,
+600-step cap, `starts_in_success_region=false` everywhere; 767.5 s + 810.3 s):
+cosine **seed 10000 2/3**, **seed 10004 1/3**, ep0008 0/3 genuine, ep0009 0/3 ->
+**3/12 genuine**; baseline `overfit_remote` **0/12**. The pre-registered
+secondary condition (>= 1 of 3 on each of 10000 and 10004) now **PASSES**.
+ep0008 r1 is a **borderline success artifact** (0.05511 m against a 0.055 m
+radius after a 5.9 mm nudge; start 0.06050 m) and is excluded. Earlier "training
+seed" claims are corrected: the 9c **0/4** is a training-scene test only for
+ep0000, the 10b **0/6** only for seed 10000, and the **n=50** table only for
+seed 10000. Details in `docs/TRAINING.md` sections 22-23 and
+`docs/EVALUATION.md`.
+
+**Still open.** Criterion 1 (0.02283 rad) needs a run that converges further;
+the section 17 order points at more optimisation budget at this schedule/rank.
+Budget on the T4 at 1.161 s/step: **2,000 steps ≈ 19.4 min**, **3,000 steps
+≈ 29.0 min** of compute; VRAM headroom at r=64 is about **12.9 GiB** on the T4.
+No retraining was started and no new bundle was exported. The local 10 W cap
+remains unfixed (Windows-side), so local training is still not possible.
+
 
 
 ## Release validation status: integrated pipeline, validation matrix, deployment docs (2026-11-18)
@@ -705,12 +744,14 @@ MANIFEST with every file hash. No model weights or HF cache are included.
 - [ ] Run the prepared 2,000-step follow-up
   (`configs/training/smolvla_lora_overfit_remote_2000.yaml`) on a GPU that
   passes the clock/memory gate; not run and not uploaded in the remote overfit analysis.
-- [ ] Run the cosine + full-action-expert probe
+- [x] Run the cosine + full-action-expert probe
   (`configs/training/smolvla_lora_overfit_cosine.yaml`, 1,000 steps) on a GPU
-  that passes the clock gate, then apply the unchanged pre-registered rule. Not
-  run locally (10 W / 210 MHz cap). The bundle is exported and
-  `--check-only`-verified (`sim2real_remote_473931e_20261121T150730Z.tar.gz`,
-  sha256 `912da649…69ae7`); the run itself is pending.
+  that passes the clock gate, then apply the unchanged pre-registered rule.
+  **Run on a T4 with `overrides: ["low_clock"]` (preflight median 705 MHz,
+  training median 1,005 MHz); rule applied unchanged: criterion 1 fails
+  (0.02283 rad), criteria 2-3 pass. Closed loop re-measured on the recorded
+  scenes after the scene-reproduction fix: seed 10000 2/3, seed 10004 1/3, so
+  the secondary check passes; the overall rule remains unmet.**
 - [ ] Rebuild `.venv-ml` from `scripts/setup_envs.sh --with-ml` before final
   validation (removes the unapproved scipy/mujoco installs); needs approval.
 - [x] Inference interpretation: **started under the documented exception**. Criteria

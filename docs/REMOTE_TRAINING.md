@@ -610,3 +610,59 @@ PYTHONPATH=src .venv-ml/bin/python scripts/verify_remote_checkpoint.py \
 
 `--allow-low-clock` remains a diagnostic-only escape hatch and must not be used
 for evidence. The pre-registered rule and bars are unchanged.
+
+### Returned cosine probe run (2026-11-22): result and the clock deviation
+
+The run was executed on a **Tesla T4** from the bundle above and returned as
+`outputs/remote/overfit_cosine/` (checkpoints 200/400/600/800/1,000,
+`losses.jsonl`, `RUN_REPORT.json`, `preflight.json`, `train.log`,
+`gpu_monitor.csv`, `matmul.json`, `network.json`). Every checkpoint's adapter
+hash matches the RUN_REPORT, metadata `git_commit` is
+`473931e555fa0bf5e9c51a78fab156a13f35ac72` with **`git_dirty=false`**, and the
+config hash is `0711b45c…43db`.
+
+| Item | Value |
+| --- | --- |
+| `overrides` | **`["low_clock"]`** |
+| Preflight 10 s matmul SM clock | **median 705 MHz** (min 630, max 915) |
+| Training monitor SM clock | **median 1,005 MHz** over 1,227 samples (max power 80.13 W, max temp 79 C) |
+| Throttle reasons at preflight | HW Slowdown, SW Power Cap, SW Thermal Slowdown |
+| Wall time / median step | 1,242 s (20.7 min) / **1.161 s** |
+| Peak VRAM / host RSS | 1,961.7 MiB (max used 2,143 MiB) / 3,972.1 MiB |
+| Last-20-step mean loss | **0.0933** (minimum 0.01628 at step 996) |
+
+**This is a labelled low-clock protocol deviation, not a healthy-GPU or
+performance result.** The preflight matmul median (705 MHz) was below the
+1,000 MHz floor, so the run continued only with `--allow-low-clock` and recorded
+the override. The sustained training median (1,005 MHz) was higher than the
+preflight matmul reading; both are reported because they differ. The verifier
+refuses this run unless `--accept-overrides` is passed, and the decision numbers
+are presented as low-clock numbers in `docs/TRAINING.md` section 22.
+
+Verification performed locally:
+
+```bash
+PYTHONPATH=src .venv-ml/bin/python scripts/verify_remote_checkpoint.py \
+  --checkpoint outputs/remote/overfit_cosine/checkpoint-00001000 \
+  --config configs/training/smolvla_lora_overfit_cosine.yaml \
+  --run-report outputs/remote/overfit_cosine/RUN_REPORT.json \
+  --bundle-info outputs/remote_bundle/sim2real_remote_473931e_20261121T150730Z.tar.gz.bundle_info.json \
+  --accept-overrides
+```
+
+Result: **passes all file-level checks with the recorded `low_clock` override.**
+The pre-registered evaluation on that checkpoint is recorded in
+`docs/TRAINING.md` sections 22-23 and `docs/EVALUATION.md`: criterion 1 fails
+(0.02283 rad vs 0.010), criteria 2 and 3 pass, and the rule remains unmet.
+
+**Corrected secondary check (2026-11-26).** The first closed-loop measurement
+used the dataset position as the episode index, which reset seed 10004 at
+generation index 0 instead of its recorded 4 (see `docs/TRAINING.md` section 23).
+Re-measured on the recorded scenes, linear, `n_action_steps=10`, 3 deterministic
+repeats, 600-step cap, `startup_timeout_s=180`: **seed 10000 (ep0000) 2/3**,
+**seed 10004 (ep0004) 1/3**, and the baseline `overfit_remote` checkpoint
+**0/12 across four recorded scenes**. The pre-registered secondary condition
+(>= 1 of 3 on each of seeds 10000 and 10004) therefore **passes**; the overall
+rule still fails on criterion 1. The same section records the ep0008 borderline
+artifact (0.05511 m against a 0.055 m radius after a 5.9 mm nudge), which is
+excluded from the genuine count.
