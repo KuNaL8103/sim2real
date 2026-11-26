@@ -29,6 +29,7 @@ if str(ROOT / "src") not in sys.path:
 from sim2real.training.adapters import FakePolicyAdapter, make_adapter  # noqa: E402
 from sim2real.training.checkpoint import dataset_fingerprint  # noqa: E402
 from sim2real.training.config import load_training_config  # noqa: E402
+from sim2real.training.schedule import loop_override_warning  # noqa: E402
 from sim2real.training.tracking import make_tracker  # noqa: E402
 from sim2real.training.trainer import Trainer, load_split_manifest  # noqa: E402
 
@@ -125,6 +126,13 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     config = load_training_config(args.config)
+    override_warning = loop_override_warning(
+        scheduler=config.training.lr_scheduler,
+        config_max_steps=config.training.max_steps,
+        loop_max_steps=args.max_steps,
+    )
+    if override_warning is not None:
+        print(f"warning: {override_warning}", file=sys.stderr)
     run_kind = "fake" if args.fake else config.model.family
     output_dir = Path(args.output_dir or f"outputs/task8/{run_kind}_smoke")
     tracker = make_tracker(

@@ -3,7 +3,7 @@
 This is the tracked status record. The local status notes file is untracked and ignored;
 this file is authoritative for clones and CI.
 
-- Last verified test run: passed=695 failed=0 skipped=32 errors=0 | date=2026-11-26 | base_commit=ef58c89
+- Last verified test run: passed=699 failed=0 skipped=32 errors=0 | date=2026-11-26 | base_commit=7aac72a
 - Last verified ROS test run: passed=717 failed=0 skipped=5 errors=0 | date=2026-11-21 | base_commit=473931e
 - Task 1 status: complete
 
@@ -65,8 +65,8 @@ passed**, core half **683 passed / 34 skipped**, ROS half **27 tests / 0 errors
 / 0 failures / 13 skipped** (scipy/open3d shadowed). `scripts/run_ml_tests.sh`
 **4 passed / 1 deselected**. Two transient, load-related failures were seen and
 both cleared on rerun: `tests/test_render_coordinator.py::test_pair_scheduler_serves_both_cameras_from_one_snapshot`
-(wall-clock thread test; it recurred once on 2026-11-22, passed 5/5 on three isolated
-runs and in the full rerun) and
+(wall-clock thread test; it recurred on 2026-11-22 and 2026-11-26 and passed in every
+full rerun) and
 `tests/test_evaluation_policy_server.py::test_cold_start_timeout_is_separate_from_call_timeout`
 (a 0.4 s wait on a spawned interpreter's `hello`; 1 fail / 2 pass alone, then
 **717/5** on the full rerun). Both are pre-existing timing tests, not new code.
@@ -112,12 +112,22 @@ ep0000, the 10b **0/6** only for seed 10000, and the **n=50** table only for
 seed 10000. Details in `docs/TRAINING.md` sections 22-23 and
 `docs/EVALUATION.md`.
 
-**Still open.** Criterion 1 (0.02283 rad) needs a run that converges further;
-the section 17 order points at more optimisation budget at this schedule/rank.
-Budget on the T4 at 1.161 s/step: **2,000 steps ≈ 19.4 min**, **3,000 steps
-≈ 29.0 min** of compute; VRAM headroom at r=64 is about **12.9 GiB** on the T4.
-No retraining was started and no new bundle was exported. The local 10 W cap
-remains unfixed (Windows-side), so local training is still not possible.
+**Next budget run: prepared, unrun.** Criterion 1 (0.02283 rad) needs more
+convergence, so per section 17's "error still falling -> under-training" row the
+single change is optimisation budget at the same schedule shape and rank:
+`configs/training/smolvla_lora_overfit_cosine_3000.yaml` (identical to the
+1,000-step probe except `max_steps 3000` and `save_every 500`). The cosine is
+laid out over 3,000 steps, so step 1,000 is at **2.33e-4**, not the floor, and
+the floor is reached only at step 3,000; `train_vla.py --max-steps` now warns
+that the override changes only the loop bound (`trainer.py` line 139). Cost at
+the measured 1.161 s/step: **3,000 steps = 3,483 s = 58.1 min** of compute plus
+about 2 min load (2,000 steps would be 38.7 min). Power-law estimate (exponent
+~0.60): ~0.015 rad at 2,000, ~0.012 at 3,000, ~0.010 at ~4,000, so the run is
+expected to still miss 0.010; it measures whether the curve is still falling.
+The earlier 19.4/29.0 min figures in `docs/TRAINING.md` section 23 were a
+factor-of-two slip and are corrected there. A bundle for the run is exported and
+`--check-only`-verified; **no training was started**. The local 10 W cap remains
+unfixed (Windows-side), so local training is still not possible.
 
 
 

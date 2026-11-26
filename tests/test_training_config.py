@@ -208,3 +208,26 @@ def test_episode_indices_subset_is_validated_and_exported(raw_config):
         broken["data"]["episode_indices"] = invalid
         with pytest.raises(ConfigError, match="episode_indices"):
             _parse(broken)
+
+
+def test_3000_step_budget_config_changes_only_the_budget_and_save_cadence():
+    base = load_training_config("configs/training/smolvla_lora_overfit_cosine.yaml")
+    longer = load_training_config("configs/training/smolvla_lora_overfit_cosine_3000.yaml")
+    assert longer.training.max_steps == 3000
+    assert longer.training.save_every == 500
+    assert longer.config_hash != base.config_hash
+
+    # The raw YAML differs only in those two training keys.
+    left = copy.deepcopy(base.raw)
+    right = copy.deepcopy(longer.raw)
+    left["training"]["max_steps"] = right["training"]["max_steps"] = 0
+    left["training"]["save_every"] = right["training"]["save_every"] = 0
+    assert left == right
+
+    # The parsed projection agrees everywhere except the two fields.
+    left_dict = base.to_dict()
+    right_dict = longer.to_dict()
+    for key in ("max_steps", "save_every"):
+        left_dict["training"].pop(key)
+        right_dict["training"].pop(key)
+    assert left_dict == right_dict

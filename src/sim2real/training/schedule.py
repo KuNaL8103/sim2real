@@ -95,9 +95,42 @@ def learning_rate_trajectory(
     ]
 
 
+def loop_override_warning(
+    *,
+    scheduler: str,
+    config_max_steps: int,
+    loop_max_steps: int | None,
+) -> str | None:
+    """Warn when a CLI loop bound disagrees with the schedule denominator.
+
+    ``Trainer.lr_for_step`` reads ``max_steps`` from the config, so
+    ``--max-steps`` on a decaying schedule extends or shortens the *loop* while
+    the learning-rate curve stays laid out over the config value. Returns the
+    message to print, or ``None`` when there is nothing to warn about.
+    """
+    if scheduler not in SCHEDULERS:
+        raise ScheduleError(f"lr_scheduler: expected one of {list(SCHEDULERS)}")
+    if loop_max_steps is None or scheduler == "constant":
+        return None
+    if isinstance(loop_max_steps, bool) or not isinstance(loop_max_steps, int):
+        raise ScheduleError("loop_max_steps: expected an integer or None")
+    if loop_max_steps < 1:
+        raise ScheduleError("loop_max_steps: expected >= 1")
+    if loop_max_steps == int(config_max_steps):
+        return None
+    return (
+        f"--max-steps {loop_max_steps} differs from training.max_steps "
+        f"{int(config_max_steps)} and training.lr_scheduler is {scheduler!r}: the override "
+        "changes only the loop bound. The schedule denominator stays the config value, so "
+        "the learning-rate curve is unchanged (it still reaches the floor at step "
+        f"{int(config_max_steps)})."
+    )
+
+
 __all__ = [
     "SCHEDULERS",
     "ScheduleError",
     "learning_rate_at_step",
     "learning_rate_trajectory",
+    "loop_override_warning",
 ]

@@ -11,6 +11,7 @@ from sim2real.training.schedule import (
     ScheduleError,
     learning_rate_at_step,
     learning_rate_trajectory,
+    loop_override_warning,
 )
 
 
@@ -75,3 +76,51 @@ def test_step_and_parameter_validation_is_loud():
 
 def test_registered_scheduler_names():
     assert SCHEDULERS == ("constant", "cosine")
+
+
+def test_three_thousand_step_cosine_is_not_at_the_floor_at_step_1000():
+    """The 3,000-step probe must not look like a finished 1,000-step run."""
+    kwargs = {"peak_lr": 3e-4, "scheduler": "cosine", "warmup_steps": 50, "min_lr_ratio": 0.05}
+    finished_1000 = learning_rate_at_step(1000, max_steps=1000, **kwargs)
+    at_1000_of_3000 = learning_rate_at_step(1000, max_steps=3000, **kwargs)
+    assert finished_1000 == pytest.approx(3e-4 * 0.05)
+    assert at_1000_of_3000 > finished_1000
+    assert at_1000_of_3000 == pytest.approx(2.3317e-4, rel=1e-3)
+
+
+def test_three_thousand_step_cosine_reaches_the_floor_only_at_step_3000():
+    floor = 3e-4 * 0.05
+    rates = learning_rate_trajectory(
+        peak_lr=3e-4, max_steps=3000, scheduler="cosine", warmup_steps=50, min_lr_ratio=0.05
+    )
+    assert len(rates) == 3000
+    assert rates[-1] == pytest.approx(floor)
+    assert rates[-2] > floor
+    # The linear warm-up starts below the floor (peak / warmup_steps); after the
+    # warm-up the rate is above the floor until the final step.
+    assert rates[50:-1]
+    assert all(rate > floor for rate in rates[50:-1])
+
+
+def test_loop_override_warning_explains_the_schedule_denominator():
+    message = loop_override_warning(scheduler="cosine", config_max_steps=1000, loop_max_steps=3000)
+    assert message is not None
+    assert "1000" in message and "3000" in message
+    assert "loop bound" in message
+    assert "denominator" in message
+    assert (
+        loop_override_warning(scheduler="cosine", config_max_steps=1000, loop_max_steps=1000)
+        is None
+    )
+    assert (
+        loop_override_warning(scheduler="constant", config_max_steps=1000, loop_max_steps=3000)
+        is None
+    )
+    assert (
+        loop_override_warning(scheduler="cosine", config_max_steps=1000, loop_max_steps=None)
+        is None
+    )
+    with pytest.raises(ScheduleError, match="loop_max_steps"):
+        loop_override_warning(scheduler="cosine", config_max_steps=1000, loop_max_steps=0)
+    with pytest.raises(ScheduleError, match="lr_scheduler"):
+        loop_override_warning(scheduler="linear", config_max_steps=1000, loop_max_steps=10)

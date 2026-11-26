@@ -1361,12 +1361,56 @@ alone (0.01319) is 1.3x it.
 
 Measured step time on the T4: **1.161 s** (median, low-clock label).
 
-| Steps | Compute (estimate) | Plus load/checkpoint overhead |
+| Steps | Compute | Plus load/checkpoint overhead |
 | --- | --- | --- |
-| 2,000 | 1,161 s = **19.4 min** | about 21-22 min |
-| 3,000 | 1,741 s = **29.0 min** | about 31-32 min |
+| 2,000 | 2,322 s = **38.7 min** | about 40-41 min |
+| 3,000 | 3,483 s = **58.1 min** | about 60-61 min |
+
+**Arithmetic correction (2026-11-26).** The first version of this table said
+19.4 min for 2,000 and 29.0 min for 3,000; that was a factor-of-two slip (those
+are the 1,000-step and ~1,700-step times). The rows above are
+`steps x 1.161 s` and supersede them.
 
 VRAM at r=64: peak **1,961.7 MiB** (max used 2,143 MiB) on a 15,360 MiB T4, so
 about **12.9 GiB free**; the 3-step local smoke at batch 4 used 1,966 MiB of
 6,141 MiB (~4.1 GiB free) but the local GPU is still 10 W / 210 MHz. No run was
 started and no bundle was exported.
+
+### Next budget run (planned, unrun)
+
+**Single change:** more optimisation budget at the same schedule shape and rank.
+`configs/training/smolvla_lora_overfit_cosine_3000.yaml` is byte-identical to
+`configs/training/smolvla_lora_overfit_cosine.yaml` in every field except
+`training.max_steps: 1000 -> 3000` and `training.save_every: 200 -> 500`
+(bookkeeping: six checkpoints, about 54 MiB each, instead of fifteen). Episodes
+[0, 1], batch 4, lr 3e-4, warm-up 50, `min_lr_ratio` 0.05, cosine, r 64 /
+alpha 128, same action-expert regex, seed 0, fp32, chunk 50.
+
+**Schedule state.** The cosine is laid out over **3,000** steps, so the rate at
+step 1,000 is **2.33e-4** (77.7% of the peak), not the floor; the floor
+1.5e-5 is reached only at step 3,000. Step-1,000 checkpoints from the two
+configs are therefore not at the same schedule state.
+
+**The `--max-steps` trap.** `Trainer.lr_for_step` reads
+`max_steps=params.max_steps` from the config (`trainer.py` line 139), so
+`scripts/train_vla.py --max-steps N` changes only the loop bound; the curve still
+decays to the floor at the config value. The CLI now prints a warning when an
+override and a non-constant schedule disagree, and a CPU test pins the behaviour.
+Do not use `--max-steps` with this config.
+
+**Cost (estimate).** Measured 1.161 s/step on the T4: 3,000 steps is
+**3,483 s = 58.1 min** of compute plus about 2 min for model load and
+checkpoint writes. A 2,000-step run would be 38.7 min.
+
+**Prediction (estimate, not a promise).** Fitting a power law through the
+600/800/1,000 checkpoints (0.03106 / 0.02640 / 0.02283 rad) gives an exponent of
+about **0.60**: ~0.015 rad at 2,000 steps, ~0.012 at 3,000 and ~0.010 at about
+4,000. The 3,000-step run is therefore expected to **still miss** the 0.010 bar;
+the point of the run is to measure whether the curve is still falling.
+
+**Decision after the run (section 17, unchanged).** If the first-step arm L1 is
+still above 0.010 and the error curve has flattened, the budget lever is
+exhausted and the next single change is **capacity/parameterization**. If the
+error is still falling at 3,000, the follow-up is **4,000-5,000 steps at the
+same shape**. No threshold is changed either way. The run is **unrun**; the
+bundle is exported for a remote T4 with the low-clock override recorded.
