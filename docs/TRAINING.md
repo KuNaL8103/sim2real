@@ -1532,8 +1532,54 @@ row is **"fail, error still falling -> under-training"**: arm L1 fell
 0.03586 -> 0.01479 across 500 -> 3,000 with a ~0.71 per-doubling factor, and the
 last two intervals are still below 1.
 
-**Decision.** The 3,000-step arm L1 (0.01479) is below the ~0.015 "plateau" cut
-and the curve is still falling (~0.71 per doubling), so the budget lever is
-**not exhausted** and the next single change is more optimisation budget at the
-same schedule shape and rank. The step count is fixed by the measured decay in
-the budget-run-2 entry; no threshold was changed and no run was started.
+**Decision: why 8,000 steps, not 5,000.** The 3,000-step arm L1 (0.01479) is
+below the ~0.015 "plateau" cut and the curve is still falling (~0.71 per
+doubling), so the budget lever is **not exhausted**. At the measured decay,
+crossing 0.010 from 0.014794 needs
+
+    ln(0.010 / 0.014794) / ln(0.710) = 1.14 more doublings
+    3,000 x 2^1.14 = about 6,600 steps
+
+so a 5,000-step run extrapolates to **~0.0115 rad** and is a predicted failure.
+The single next change is therefore **one 8,000-step run at the same shape**
+(extrapolated **~0.009 rad**). These are estimates, not a promise; the run is
+recorded in section 25. No threshold was changed.
+
+## 25. Budget run 2 (planned, unrun): 8,000 steps
+
+Section 17's rule and every bar are **unchanged**. This section pre-registers the
+plan for the second budget run; it has **not** been executed.
+
+**Single change.** `configs/training/smolvla_lora_overfit_cosine_8000.yaml` is
+identical to the 3,000-step config in every field except `training.max_steps:
+3000 -> 8000` and `training.save_every: 500 -> 1000` (bookkeeping: 8 checkpoints,
+about 54 MiB each). Episodes [0, 1], batch 4, lr 3e-4, warm-up 50,
+`min_lr_ratio` 0.05, r 64 / alpha 128, same action-expert regex, seed 0, fp32,
+chunk 50.
+
+**Schedule state.** The cosine is laid out over **8,000** steps, so the rate at
+step 3,000 is **~2.14e-4** (71% of the 3e-4 peak), not the floor; the floor
+1.5e-5 is reached only at step 8,000. The intermediate checkpoints of this run
+are therefore **not comparable** to the 3,000-step run's annealed endpoint —
+**compare endpoints only** (8,000 here versus 3,000 there). Do not use
+`scripts/train_vla.py --max-steps`: it changes only the loop bound while the
+schedule denominator stays `config.training.max_steps` (`trainer.py` line 139),
+and the CLI warns about exactly that.
+
+**Cost (estimate).** At this T4's measured rate, 8,000 x 1.284 s = 10,272 s =
+**171.2 min** of compute; at the previous 1.161 s/step it would be 9,288 s =
+**154.8 min**; plus about **6 min** for install/download. Low-clock labels apply
+as before (the last run's training monitor median was 870 MHz).
+
+**Prediction (estimate, not a promise).** ~**0.009 rad** first-step arm L1 at
+8,000 steps, from the 0.710 per-doubling decay.
+
+**Pre-registered stop rule (plan only; the rule itself is not changed).** If the
+8,000-step endpoint is still above 0.010 **and** the per-doubling decay over the
+last two 1,000-step intervals is **>= 0.90** (flattened), the budget lever is
+exhausted: stop spending GPU, record the outcome honestly, and treat the **6/6
+closed-loop result on the trained scenes** (3/3 on ep0000 and 3/3 on ep0004) as
+the separate, already established pipeline-soundness result. The pre-registered
+bars are not relaxed either way.
+
+**Status:** unrun. The bundle is exported from the commit that adds this config.

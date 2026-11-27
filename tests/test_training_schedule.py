@@ -124,3 +124,23 @@ def test_loop_override_warning_explains_the_schedule_denominator():
         loop_override_warning(scheduler="cosine", config_max_steps=1000, loop_max_steps=0)
     with pytest.raises(ScheduleError, match="lr_scheduler"):
         loop_override_warning(scheduler="linear", config_max_steps=1000, loop_max_steps=10)
+
+
+def test_eight_thousand_step_cosine_is_mid_decay_at_3000_and_ends_at_8000():
+    """The 8,000-step probe is not comparable to the 3,000-step annealed endpoint."""
+    kwargs = {"peak_lr": 3e-4, "scheduler": "cosine", "warmup_steps": 50, "min_lr_ratio": 0.05}
+    at_3000_of_3000 = learning_rate_at_step(3000, max_steps=3000, **kwargs)
+    at_3000_of_8000 = learning_rate_at_step(3000, max_steps=8000, **kwargs)
+    assert at_3000_of_3000 == pytest.approx(3e-4 * 0.05)
+    assert at_3000_of_8000 > at_3000_of_3000
+    assert at_3000_of_8000 == pytest.approx(2.1369e-4, rel=1e-3)
+
+    floor = 3e-4 * 0.05
+    rates = learning_rate_trajectory(
+        peak_lr=3e-4, max_steps=8000, scheduler="cosine", warmup_steps=50, min_lr_ratio=0.05
+    )
+    assert len(rates) == 8000
+    assert rates[-1] == pytest.approx(floor)
+    assert rates[-2] > floor
+    assert rates[3000] > floor
+    assert all(rate > floor for rate in rates[50:-1])

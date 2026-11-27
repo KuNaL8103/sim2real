@@ -3,7 +3,7 @@
 This is the tracked status record. The local status notes file is untracked and ignored;
 this file is authoritative for clones and CI.
 
-- Last verified test run: passed=699 failed=0 skipped=32 errors=0 | date=2026-11-27 | base_commit=8496a07
+- Last verified test run: passed=701 failed=0 skipped=32 errors=0 | date=2026-11-27 | base_commit=bbff911
 - Last verified ROS test run: passed=717 failed=0 skipped=5 errors=0 | date=2026-11-21 | base_commit=473931e
 - Task 1 status: complete
 
@@ -135,9 +135,20 @@ final 0.05801 vs an effective 0.060 tolerance) and ep0008/ep0009 are 0/3.
 **ep0008 and ep0009 are outside the overfit subset** (`episode_indices: [0, 1]` =
 ep0000, ep0004), so their 0/3 is **generalisation on unseen episodes**, not a
 regression; the criterion-relevant closed loop is **3/3 + 3/3**. Section 17's row
-is **"fail, error still falling -> under-training"**, so the next single change
-is more optimisation budget at the same schedule shape and rank. No training was
-started and no threshold was changed. The local 10 W cap remains unfixed.
+is **"fail, error still falling -> under-training"**. At the measured 0.710
+per-doubling decay, crossing 0.010 from 0.014794 needs
+`ln(0.010/0.014794)/ln(0.710) = 1.14` more doublings, i.e. about **6,600 steps**;
+5,000 extrapolates to ~0.0115 and is a predicted failure. The next single change
+is therefore one **8,000-step run at the same shape** (extrapolated ~0.009;
+**171.2 min** at this run's 1.284 s/step, **154.8 min** at 1.161 s/step, plus
+~6 min install/download). `configs/training/smolvla_lora_overfit_cosine_8000.yaml`
+is **prepared and unrun**; its cosine is laid out over 8,000 steps, so step 3,000
+is at ~2.14e-4 and only endpoints are comparable. Stop rule: if 8,000 is still
+above 0.010 and the per-doubling decay over the last two 1,000-step intervals is
+>= 0.90, the budget lever is exhausted — stop spending GPU, record the outcome
+honestly, and treat the **6/6 closed-loop result on the trained scenes** as the
+separate pipeline-soundness evidence. No training was started and no threshold
+was changed. The local 10 W cap remains unfixed.
 
 
 ## Release validation status: integrated pipeline, validation matrix, deployment docs (2026-11-18)

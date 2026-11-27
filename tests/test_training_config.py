@@ -210,11 +210,11 @@ def test_episode_indices_subset_is_validated_and_exported(raw_config):
             _parse(broken)
 
 
-def test_3000_step_budget_config_changes_only_the_budget_and_save_cadence():
-    base = load_training_config("configs/training/smolvla_lora_overfit_cosine.yaml")
-    longer = load_training_config("configs/training/smolvla_lora_overfit_cosine_3000.yaml")
-    assert longer.training.max_steps == 3000
-    assert longer.training.save_every == 500
+def _assert_only_budget_fields_change(reference_path, candidate_path, *, max_steps, save_every):
+    base = load_training_config(reference_path)
+    longer = load_training_config(candidate_path)
+    assert longer.training.max_steps == max_steps
+    assert longer.training.save_every == save_every
     assert longer.config_hash != base.config_hash
 
     # The raw YAML differs only in those two training keys.
@@ -231,3 +231,25 @@ def test_3000_step_budget_config_changes_only_the_budget_and_save_cadence():
         left_dict["training"].pop(key)
         right_dict["training"].pop(key)
     assert left_dict == right_dict
+    return base, longer
+
+
+def test_3000_step_budget_config_changes_only_the_budget_and_save_cadence():
+    _assert_only_budget_fields_change(
+        "configs/training/smolvla_lora_overfit_cosine.yaml",
+        "configs/training/smolvla_lora_overfit_cosine_3000.yaml",
+        max_steps=3000,
+        save_every=500,
+    )
+
+
+def test_8000_step_budget_config_changes_only_the_budget_and_save_cadence():
+    first, longer = _assert_only_budget_fields_change(
+        "configs/training/smolvla_lora_overfit_cosine_3000.yaml",
+        "configs/training/smolvla_lora_overfit_cosine_8000.yaml",
+        max_steps=8000,
+        save_every=1000,
+    )
+    # And against the 1,000-step probe as well: three distinct hashes.
+    thousand = load_training_config("configs/training/smolvla_lora_overfit_cosine.yaml")
+    assert len({thousand.config_hash, first.config_hash, longer.config_hash}) == 3
