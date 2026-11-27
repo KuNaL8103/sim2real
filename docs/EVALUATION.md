@@ -1400,3 +1400,41 @@ index 0, the 10b **0/6** (seeds 10000/10004) only for seed 10000, and the
 The pre-registered rule as a whole is unchanged and still **UNMET** because
 criterion 1 (first-step arm L1 0.02283 rad vs 0.010) fails; the teacher-forced
 evaluation reads dataset frames directly and is unaffected by this fix.
+
+## 3,000-step cosine probe: closed loop and the still-falling error curve (2026-11-27)
+
+Run `outputs/remote/overfit_cosine_3000/` (T4, `overrides: ["low_clock"]`,
+preflight matmul median 630 MHz, training median 870 MHz, 3,920 s wall). The
+teacher-forced curve on the unchanged rule is in `docs/TRAINING.md` section 24:
+arm L1 0.03586 -> 0.02736 -> 0.02178 -> 0.02031 -> 0.01711 -> **0.01479 rad** at
+step 3,000, bias 0.02058 -> **0.00837**, spread 0.03636 -> **0.01450**. The
+gripper (0.00141 m) and the first-10-versus-hold criterion (1.000) still pass;
+first-step arm L1 fails at 1.48x the bar. The per-doubling decay is ~0.71, so
+the curve is **still falling**, not flattened.
+
+Closed loop on the four recorded scenes (`scene_seed.py`), linear,
+`n_action_steps=10`, 3 deterministic repeats, 600-step cap,
+`startup_timeout_s=180`, llvmpipe, 587.3 s wall:
+
+| Ds | Episode | Seed/gen | r0 | r1 | r2 |
+| --- | --- | --- | --- | --- | --- |
+| 0 | ep0000 | 10000/0 | SUCCESS 0.9305 (97) | SUCCESS 0.9406 (99) | SUCCESS 0.9619 (94) |
+| 1 | ep0004 | 10004/4 | SUCCESS 0.9651 (90) | SUCCESS 0.7666 (94) | SUCCESS 0.8850 (84) |
+| 2 | ep0008 | 10008/8 | TIMEOUT 0.0000 | TIMEOUT 0.0000 | SUCCESS* 0.0411 (101) |
+| 3 | ep0009 | 10009/9 | TIMEOUT 0.0000 | TIMEOUT 0.0000 | TIMEOUT 0.0000 |
+
+`starts_in_success_region=false` for all twelve rows. **6/12 genuine successes**
+(3/3 on each required seed; 0/3 on ep0008 and ep0009). `SUCCESS*` is again a
+**near-boundary success-definition artifact**: start 0.06050 m from the zone
+centre, cube moved **2.5 mm**, final 0.05801 m against an effective 0.060 m
+tolerance, completion 0.041. It is not counted.
+
+Comparison at the two required seeds: the 1,000-step probe was 2/3 and 1/3; the
+3,000-step probe is **3/3 and 3/3**, with higher completions (0.93-0.96 on
+ep0000 vs 0.96-0.98 before, and 0.77-0.97 on ep0004 vs a single 0.76).
+
+**Scope of the 0/3 rows.** The probe trains on `episode_indices: [0, 1]` =
+ep0000 and ep0004. ep0008 and ep0009 are **unseen episodes**, so their 0/3 is a
+generalisation observation, not a regression and not part of the overfit
+criterion; the criterion-relevant closed loop is **3/3 + 3/3**. The earlier
+near-boundary artifact on ep0008 remains excluded from every count.

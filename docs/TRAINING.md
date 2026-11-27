@@ -1376,7 +1376,7 @@ about **12.9 GiB free**; the 3-step local smoke at batch 4 used 1,966 MiB of
 6,141 MiB (~4.1 GiB free) but the local GPU is still 10 W / 210 MHz. No run was
 started and no bundle was exported.
 
-### Next budget run (planned, unrun)
+### Next budget run (planned; run on 2026-11-27, see section 24)
 
 **Single change:** more optimisation budget at the same schedule shape and rank.
 `configs/training/smolvla_lora_overfit_cosine_3000.yaml` is byte-identical to
@@ -1412,5 +1412,128 @@ the point of the run is to measure whether the curve is still falling.
 still above 0.010 and the error curve has flattened, the budget lever is
 exhausted and the next single change is **capacity/parameterization**. If the
 error is still falling at 3,000, the follow-up is **4,000-5,000 steps at the
-same shape**. No threshold is changed either way. The run is **unrun**; the
-bundle is exported for a remote T4 with the low-clock override recorded.
+same shape**. No threshold is changed either way. That run has since been
+executed and returned; section 24 records the measured result (arm 0.01479 rad,
+still failing criterion 1, curve still falling).
+
+## 24. 3,000-step budget result: still under-training, arm 0.01479 rad (2026-11-27)
+
+Section 17's rule and every bar in `configs/evaluation/overfit_rule.yaml` are
+**unchanged**. This section applies the single change planned in section 23
+(3,000 steps at the same schedule shape and rank) and records the result.
+
+### Provenance and the low-clock deviation
+
+| Item | Value |
+| --- | --- |
+| Bundle | `sim2real_remote_8496a07_20261126T161255Z.tar.gz`, sha256 `8502353…f343b` |
+| MANIFEST commit / config | `8496a07…f882` / `e910e507…94f9` |
+| Checkpoint metadata | `git_commit=8496a07…f882`, **`git_dirty=false`**, `step=3000` |
+| GPU / driver | Tesla T4, 15,360 MiB, driver 580.82.07 |
+| `RUN_REPORT` overrides | **`["low_clock"]`** |
+| Preflight 10 s matmul SM clock | **median 630 MHz** (min 585, max 720), HW Slowdown + SW Power Cap + SW Thermal Slowdown |
+| Training monitor SM clock | **median 870 MHz** over 3,869 samples (max power 81.65 W, max temp 81 C) |
+| Wall time / median step | **3,920 s = 65.3 min** / **1.284 s** |
+| Peak VRAM / host RSS | 1,961.7 MiB (max used 2,143 MiB) / 3,956.4 MiB |
+
+The 58.1 min figure in section 23 was correct for the previous run's measured
+**1.161 s/step**; this run measured **1.284 s/step** on a lower-clocked T4
+(training monitor **870 MHz median over 3,869 samples** versus **1,005 MHz over
+1,227 samples** on the 1,000-step run), so it took **65.3 min**. Both figures are
+kept: 58.1 min is the 1.161 s/step estimate, 65.3 min is this run's measured
+wall time. This is again a labelled
+low-clock protocol deviation, not a healthy-GPU or performance result.
+
+The local verifier (`--accept-overrides`, CPU handshake) reports
+**checkpoint verified** with every hash matching: config
+`e910e507…94f9`, stats `a25f62ab…1dd5`, dataset `25339efb…e051da4`, adapter
+`efb62a49…2cfdcb`, metadata `e4d45cd7…987968a`; run report and bundle provenance
+verified; `overrides: ["low_clock"]`.
+
+### Training loss (advisory only)
+
+| Window (last 20 steps) | Mean loss |
+| --- | --- |
+| 481-500 | 0.2694 |
+| 981-1,000 | 0.1334 |
+| 1,481-1,500 | 0.0931 |
+| 1,981-2,000 | 0.0494 |
+| 2,481-2,500 | 0.0372 |
+| 2,981-3,000 | **0.0300** |
+
+Final-step loss 0.01008, minimum **0.00376** at step 2,691. Advisory only.
+
+### Criteria 1-3 on every checkpoint
+
+Same protocol: dataset indices 0 and 1, 20 frames, five deterministic sample
+seeds, physical units.
+
+| Ckpt | arm L1 (<= 0.010) | beats hold (>= 0.90) | gripper (<= 0.005) | clip (< 0.002) | bias | spread | mean-chunk L1 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 500 | 0.03586 FAIL | 1.000 PASS | 0.00574 FAIL | 0.00062 PASS | 0.02058 | 0.03636 | 0.02058 |
+| 1,000 | 0.02736 FAIL | 1.000 PASS | 0.00377 PASS | 0.00073 PASS | 0.01486 | 0.02870 | 0.01486 |
+| 1,500 | 0.02178 FAIL | 1.000 PASS | 0.00251 PASS | 0.00039 PASS | 0.01218 | 0.02174 | 0.01218 |
+| 2,000 | 0.02031 FAIL | 1.000 PASS | 0.00191 PASS | 0.00018 PASS | 0.01027 | 0.02052 | 0.01027 |
+| 2,500 | 0.01711 FAIL | 1.000 PASS | 0.00144 PASS | 0.00021 PASS | 0.00773 | 0.01728 | 0.00773 |
+| **3,000** | **0.01479 FAIL** | 1.000 PASS | **0.00141 PASS** | **0.00012 PASS** | **0.00837** | **0.01450** | **0.00837** |
+
+Per-doubling decay of the arm L1 (ratio normalised by `log2(step2/step1)`):
+
+| Interval | Raw ratio | Doublings | Per-doubling factor |
+| --- | --- | --- | --- |
+| 500 -> 1,000 | 0.7630 | 1.000 | 0.763 |
+| 1,000 -> 1,500 | 0.7963 | 0.585 | 0.678 |
+| 1,500 -> 2,000 | 0.9325 | 0.415 | 0.845 |
+| 2,000 -> 2,500 | 0.8424 | 0.322 | 0.587 |
+| 2,500 -> 3,000 | 0.8646 | 0.263 | 0.575 |
+| **500 -> 3,000** | **0.4126** | **2.585** | **0.710** |
+
+The last three intervals are noisier per point but still below 1; the overall
+0.710 per doubling extrapolates to **0.0115 rad at 5,000 steps**.
+
+### Corrected secondary check (four recorded scenes, same protocol)
+
+`scene_seed.py` mapping, linear execution, `n_action_steps=10`, 3 deterministic
+repeats, 600-step cap, `startup_timeout_s=180`, llvmpipe. `starts_in_success_region`
+is **false for every row**. 12 episodes, **587.3 s** wall.
+
+| Ds | Episode | Seed/gen | r0 | r1 | r2 | Genuine |
+| --- | --- | --- | --- | --- | --- | --- |
+| 0 | ep0000 | 10000/0 | **SUCCESS 0.9305** (97) | **SUCCESS 0.9406** (99) | **SUCCESS 0.9619** (94) | **3/3** |
+| 1 | ep0004 | 10004/4 | **SUCCESS 0.9651** (90) | **SUCCESS 0.7666** (94) | **SUCCESS 0.8850** (84) | **3/3** |
+| 2 | ep0008 | 10008/8 | TIMEOUT 0.0000 | TIMEOUT 0.0000 | SUCCESS* 0.0411 (101) | 0/3 |
+| 3 | ep0009 | 10009/9 | TIMEOUT 0.0000 | TIMEOUT 0.0000 | TIMEOUT 0.0000 | 0/3 |
+
+`SUCCESS*` is the same **near-boundary success-definition artifact** as before,
+not manipulation: the cube started 0.06050 m from the zone centre (0.5 mm outside
+the effective 0.060 tolerance), moved **2.5 mm**, and ended 0.05801 m from the
+centre, so it terminated SUCCESS with completion 0.041. It is excluded; genuine
+successes are **6/12** (3/3 on each of the two required seeds, 0/3 on each of
+ep0008/ep0009). Parenthesised numbers are control steps.
+
+**ep0008 and ep0009 are outside the overfit subset.** The probe config trains on
+`data.episode_indices: [0, 1]`, which is ep0000 and ep0004. ep0008 and ep0009 are
+unseen episodes, so their 0/3 is a **generalisation observation on unseen
+episodes**, not a regression and not part of the overfit criterion. The
+criterion-relevant closed-loop result is **3/3 on ep0000 and 3/3 on ep0004**.
+
+### Applying section 17 unchanged
+
+| Criterion | Value | Bar | Result |
+| --- | --- | --- | --- |
+| first-step arm L1 | **0.01479 rad** | <= 0.010 | **FAIL** (1.48x) |
+| first-10 beats hold-last | 1.000 | >= 0.90 | PASS |
+| gripper first-step L1 | 0.00141 m | <= 0.005 | PASS |
+| gripper clip delta | 0.00012 m | < 0.002 | PASS |
+| secondary closed loop | 3/3 on 10000, 3/3 on 10004 | >= 1/3 each | **PASS** |
+
+**The rule is still UNMET because criterion 1 fails.** The interpretation-table
+row is **"fail, error still falling -> under-training"**: arm L1 fell
+0.03586 -> 0.01479 across 500 -> 3,000 with a ~0.71 per-doubling factor, and the
+last two intervals are still below 1.
+
+**Decision.** The 3,000-step arm L1 (0.01479) is below the ~0.015 "plateau" cut
+and the curve is still falling (~0.71 per doubling), so the budget lever is
+**not exhausted** and the next single change is more optimisation budget at the
+same schedule shape and rank. The step count is fixed by the measured decay in
+the budget-run-2 entry; no threshold was changed and no run was started.

@@ -666,3 +666,52 @@ repeats, 600-step cap, `startup_timeout_s=180`: **seed 10000 (ep0000) 2/3**,
 rule still fails on criterion 1. The same section records the ep0008 borderline
 artifact (0.05511 m against a 0.055 m radius after a 5.9 mm nudge), which is
 excluded from the genuine count.
+
+### Returned 3,000-step budget run (2026-11-27)
+
+Executed on a **Tesla T4** from the bundle above and returned as
+`outputs/remote/overfit_cosine_3000/` (checkpoints 500/1,000/1,500/2,000/2,500/
+3,000, `losses.jsonl`, `RUN_REPORT.json`, `preflight.json`, `train.log`,
+`gpu_monitor.csv`, `matmul.json`, `network.json`). The uploaded archive is kept
+at `outputs/remote/overfit_cosine_3000_results.tar.gz` (312,796,243 bytes) after
+extraction; it had no `:Zone.Identifier` files.
+
+| Item | Value |
+| --- | --- |
+| MANIFEST commit | `8496a07…f882` (checked out clean from `repo.bundle`) |
+| `overrides` | **`["low_clock"]`** |
+| Preflight matmul SM clock | **median 630 MHz** (min 585, max 720) |
+| Training monitor SM clock | **median 870 MHz** over 3,869 samples, max power 81.65 W, max 81 C |
+| Wall / median step | **3,920 s = 65.3 min** / **1.284 s** |
+| Peak VRAM / host RSS | 1,961.7 MiB (max used 2,143 MiB) / 3,956.4 MiB |
+| Last-20-step mean loss | **0.0300** (final step 0.01008; minimum 0.00376 at step 2,691) |
+
+The previous run measured 1.161 s/step (58.1 min for 3,000 steps); this one
+measured 1.284 s/step because the T4 ran at **870 MHz median (3,869 samples)**
+instead of **1,005 MHz (1,227 samples)**, so the recorded wall time is
+**65.3 min**. Both figures are kept; both are low-clock numbers, not performance
+figures.
+
+Verification performed locally:
+
+```bash
+PYTHONPATH=src .venv-ml/bin/python scripts/verify_remote_checkpoint.py \
+  --checkpoint outputs/remote/overfit_cosine_3000/checkpoint-00003000 \
+  --config configs/training/smolvla_lora_overfit_cosine_3000.yaml \
+  --run-report outputs/remote/overfit_cosine_3000/RUN_REPORT.json \
+  --bundle-info outputs/remote_bundle/sim2real_remote_8496a07_20261126T161255Z.tar.gz.bundle_info.json \
+  --accept-overrides
+```
+
+Result: **checkpoint verified**; config `e910e507…94f9`, stats `a25f62ab…1dd5`,
+dataset `25339efb…e051da4`, adapter `efb62a49…2cfdcb`, metadata `e4d45cd7…987968a`;
+run report and bundle provenance verified; `overrides: ["low_clock"]`.
+
+Pre-registered result (unchanged bars): criterion 1 fails at **0.01479 rad**
+(1.48x), criteria 2 and 3 pass, and the recorded-scene closed loop is **3/3 on
+seed 10000 and 3/3 on seed 10004** (6/12 genuine across the four scenes, with
+ep0008/ep0009 at 0/3; those two episodes are outside `episode_indices: [0, 1]`,
+so their 0/3 is generalisation on unseen episodes, not a criterion). The rule
+remains unmet; the curve is still falling (~0.71 per doubling), so the next
+single change is an 8,000-step run at the same shape. Details in
+`docs/TRAINING.md` section 24 and `docs/EVALUATION.md`.

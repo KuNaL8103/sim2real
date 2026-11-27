@@ -3,7 +3,7 @@
 This is the tracked status record. The local status notes file is untracked and ignored;
 this file is authoritative for clones and CI.
 
-- Last verified test run: passed=699 failed=0 skipped=32 errors=0 | date=2026-11-26 | base_commit=7aac72a
+- Last verified test run: passed=699 failed=0 skipped=32 errors=0 | date=2026-11-27 | base_commit=8496a07
 - Last verified ROS test run: passed=717 failed=0 skipped=5 errors=0 | date=2026-11-21 | base_commit=473931e
 - Task 1 status: complete
 
@@ -112,23 +112,32 @@ ep0000, the 10b **0/6** only for seed 10000, and the **n=50** table only for
 seed 10000. Details in `docs/TRAINING.md` sections 22-23 and
 `docs/EVALUATION.md`.
 
-**Next budget run: prepared, unrun.** Criterion 1 (0.02283 rad) needs more
-convergence, so per section 17's "error still falling -> under-training" row the
-single change is optimisation budget at the same schedule shape and rank:
-`configs/training/smolvla_lora_overfit_cosine_3000.yaml` (identical to the
-1,000-step probe except `max_steps 3000` and `save_every 500`). The cosine is
-laid out over 3,000 steps, so step 1,000 is at **2.33e-4**, not the floor, and
-the floor is reached only at step 3,000; `train_vla.py --max-steps` now warns
-that the override changes only the loop bound (`trainer.py` line 139). Cost at
-the measured 1.161 s/step: **3,000 steps = 3,483 s = 58.1 min** of compute plus
-about 2 min load (2,000 steps would be 38.7 min). Power-law estimate (exponent
-~0.60): ~0.015 rad at 2,000, ~0.012 at 3,000, ~0.010 at ~4,000, so the run is
-expected to still miss 0.010; it measures whether the curve is still falling.
-The earlier 19.4/29.0 min figures in `docs/TRAINING.md` section 23 were a
-factor-of-two slip and are corrected there. A bundle for the run is exported and
-`--check-only`-verified; **no training was started**. The local 10 W cap remains
-unfixed (Windows-side), so local training is still not possible.
+**3,000-step budget run returned (2026-11-27); still under-training.** The
+single section-17 change (more budget, same shape) ran on a T4 from
+`sim2real_remote_8496a07_20261126T161255Z.tar.gz` with
+**`overrides: ["low_clock"]`** (preflight matmul median **630 MHz**, training
+monitor median **870 MHz** over 3,869 samples, max power 81.65 W, max 81 C; wall
+**3,920 s = 65.3 min**, median step **1.284 s**, peak VRAM 1,961.7 MiB, RSS
+3,956.4 MiB). The 58.1 min figure was correct for the earlier 1.161 s/step; this
+run's slower clock explains the 65.3 min. The verifier (`--accept-overrides`)
+reports **checkpoint verified** with config `e910e507…94f9`, stats
+`a25f62ab…1dd5`, dataset `25339efb…e051da4`, adapter `efb62a49…2cfdcb`, metadata
+`e4d45cd7…987968a`, run report and bundle provenance verified.
 
+Rule **unchanged, still UNMET**: arm L1 **0.01479 rad** (FAIL, 1.48x), first-10
+beats **1.000** (PASS), gripper **0.00141 m** (PASS), clip **0.00012 m** (PASS),
+bias **0.00837**, spread **0.01450**. Trajectory 0.03586 -> 0.02736 -> 0.02178 ->
+0.02031 -> 0.01711 -> **0.01479**; per-doubling decay **0.710**, still falling.
+The recorded-scene closed loop is **3/3 on seed 10000 and 3/3 on seed 10004**
+(completions 0.93-0.96 and 0.77-0.97), **6/12 genuine** across the four scenes;
+ep0008 r2 is again a near-boundary artifact (cube moved 2.5 mm, start 0.06050,
+final 0.05801 vs an effective 0.060 tolerance) and ep0008/ep0009 are 0/3.
+**ep0008 and ep0009 are outside the overfit subset** (`episode_indices: [0, 1]` =
+ep0000, ep0004), so their 0/3 is **generalisation on unseen episodes**, not a
+regression; the criterion-relevant closed loop is **3/3 + 3/3**. Section 17's row
+is **"fail, error still falling -> under-training"**, so the next single change
+is more optimisation budget at the same schedule shape and rank. No training was
+started and no threshold was changed. The local 10 W cap remains unfixed.
 
 
 ## Release validation status: integrated pipeline, validation matrix, deployment docs (2026-11-18)
